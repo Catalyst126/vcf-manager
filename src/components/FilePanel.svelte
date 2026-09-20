@@ -1,0 +1,355 @@
+<script>
+  import { onMount, onDestroy } from 'svelte'
+  import { get } from 'svelte/store'
+  import Sortable from 'sortablejs'
+  import ContactRow from './ContactRow.svelte'
+  import BatchEditModal from './BatchEditModal.svelte'
+  import {
+    closeFile,
+    DRAG_GROUP,
+    batchCopyToFile,
+    batchMoveToFile,
+    batchRemove,
+    batchSetField,
+    requestDrop,
+    selection,
+    setManySelected,
+    clearSelection,
+    files,
+  } from '../lib/file-state.js'
+  import { settings } from '../lib/settings.js'
+  import { serializeVCardFile } from '../lib/vcard-writer.js'
+  import { downloadTextFile } from '../lib/download.js'
+
+  export let file
+  export let showHeader = false
+
+  let query = ''
+  let listEl
+  let sortable
+  let addTargetId = ''
+  let batchEditOpen = false
+
+  function exportFile() {
+    downloadTextFile(file.name, serializeVCardFile(file.contacts))
+  }
+
+  $: needle = query.trim().toLowerCase()
+  $: visible = !needle
+    ? file.contacts
+    : file.contacts.filter((c) => {
+        const haystack = [
+          c.fn,
+          c.org,
+          c.note,
+          ...c.tel.map((t) => t.value),
+          ...c.email.map((e) => e.value),
+          ...c.adr.map((a) => a.display),
+        ]
+          .join(' ')
+          .toLowerCase()
+        return haystack.includes(needle)
+      })
+
+  $: sel = $selection.get(file.id) ?? new Set()
+  $: selectedIds = [...sel]
+  $: allVisibleSelected = visible.length > 0 && visible.every((c) => sel.has(c.id))
+  $: otherFiles = $files.filter((f) => f.id !== file.id)
+
+  function toggleSelectAllVisible() {
+    setManySelected(file.id, visible.map((c) => c.id), !allVisibleSelected)
+  }
+
+  function doBatchRemove() {
+    batchRemove(file.id, selectedIds)
+    clearSelection(file.id)
+  }
+
+  function doBatchAdd() {
+    if (!addTargetId) return
+    batchCopyToFile(file.id, selectedIds, addTargetId)
+    clearSelection(file.id)
+    addTargetId = ''
+  }
+
+  function applyBatchEdit(fieldKey, value) {
+    batchSetField(file.id, selectedIds, fieldKey, value)
+    batchEditOpen = false
+    clearSelection(file.id)
+  }
+
+  onMount(() => {
+    sortable = Sortable.create(listEl, {
+      group: { name: DRAG_GROUP, pull: 'clone', put: true },
+      handle: '.drag-handle',
+      sort: false, // reordering contacts within a file isn't a feature yet
+      animation: 150,
+      onAdd(evt) {
+        const contactId = evt.item.dataset.contactId
+        const sourceFileId = evt.from.dataset.fileId
+        const targetFileId = evt.to.dataset.fileId
+        evt.item.remove() // Svelte owns the list DOM; let the store update re-render it
+
+        // If the dragged row is part of an active multi-selection in its
+        // source file, the whole selection moves/copies together.
+        const sourceSel = get(selection).get(sourceFileId)
+        const ids = sourceSel && sourceSel.has(contactId) && sourceSel.size > 1 ? [...sourceSel] : [contactId]
+
+        const action = get(settings).dragAction
+        if (action === 'move') {
+          batchMoveToFile(sourceFileId, ids, targetFileId)
+          if (ids.length > 1) clearSelection(sourceFileId)
+        } else if (action === 'ask') {
+          requestDrop(sourceFileId, ids, targetFileId)
+        } else {
+          batchCopyToFile(sourceFileId, ids, targetFileId)
+          if (ids.length > 1) clearSelection(sourceFileId)
+        }
+      },
+    })
+  })
+
+  onDestroy(() => sortable?.destroy())
+</script>
+
+<div class="panel">
+  {#if showHeader}
+    <div class="file-header">
+      <span class="file-name" title={file.name}>{file.name}</span>
+      <button class="close" on:click={() => closeFile(file.id)} aria-label={`Close ${file.name}`}>×</button>
+    </div>
+  {/if}
+
+  {#if file.warnings.length}
+    <div class="warnings">
+      {#each file.warnings as w}
+        <div class="warning">⚠ {w}</div>
+      {/each}
+    </div>
+  {/if}
+
+  <div class="panel-head">
+    <input class="select-all" type="checkbox" checked={allVisibleSelected} on:change={toggleSelectAllVisible} aria-label="Select all visible contacts" />
+    <input class="search" type="search" placeholder="Filter contacts…" bind:value={query} />
+    <span class="count">{visible.length} / {file.contacts.length} contacts</span>
+    <button class="export-btn" disabled={file.contacts.length === 0} on:click={exportFile}>
+      Export (.vcf, 3.0)
+    </button>
+  </div>
+
+  {#if sel.size > 0}
+    <div class="batch-bar">
+      <span class="batch-count">{sel.size} selected</span>
+
+      <button class="batch-btn danger" on:click={doBatchRemove}>Remove</button>
+
+      <div class="add-to">
+        <select bind:value={addTargetId} disabled={otherFiles.length === 0}>
+          <option value="" disabled>Add to…</option>
+          {#each otherFiles as f (f.id)}
+            <option value={f.id}>{f.name}</option>
+          {/each}
+        </select>
+        <button class="batch-btn" disabled={!addTargetId} on:click={doBatchAdd}>Add</button>
+      </div>
+
+      <button class="batch-btn" on:click={() => (batchEditOpen = true)}>Edit field…</button>
+      <button class="batch-btn ghost" on:click={() => clearSelection(file.id)}>Clear</button>
+    </div>
+  {/if}
+
+  {#if batchEditOpen}
+    <BatchEditModal count={sel.size} onApply={applyBatchEdit} onCancel={() => (batchEditOpen = false)} />
+  {/if}
+
+  <div class="list" bind:this={listEl} data-file-id={file.id}>
+    {#each visible as contact (contact.id)}
+      <ContactRow {contact} fileId={file.id} />
+    {:else}
+      <div class="empty">No contacts match “{query}”.</div>
+    {/each}
+  </div>
+</div>
+
+<style>
+  .panel {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .file-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 14px;
+    background: var(--panel-raised);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .file-name {
+    font-weight: 600;
+    font-size: 12.5px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .close {
+    background: none;
+    border: none;
+    color: var(--text-faint);
+    line-height: 1;
+    font-size: 16px;
+    padding: 0 2px;
+    border-radius: 3px;
+    flex-shrink: 0;
+  }
+
+  .close:hover {
+    color: var(--warn);
+  }
+
+  .warnings {
+    padding: 8px 16px;
+    background: var(--warn-soft);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .warning {
+    color: var(--warn);
+    font-size: 12.5px;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .select-all {
+    flex-shrink: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .search {
+    flex: 1;
+    max-width: 320px;
+    background: var(--panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 6px 10px;
+  }
+
+  .search::placeholder {
+    color: var(--text-faint);
+  }
+
+  .count {
+    color: var(--text-faint);
+    font-size: 12.5px;
+    font-family: var(--font-mono);
+  }
+
+  .export-btn {
+    flex-shrink: 0;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 6px 10px;
+    font-size: 12.5px;
+  }
+
+  .export-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+
+  .export-btn:disabled {
+    color: var(--text-faint);
+    cursor: not-allowed;
+  }
+
+  .batch-bar {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 16px;
+    background: var(--accent-soft);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+    flex-wrap: wrap;
+  }
+
+  .batch-count {
+    font-size: 12.5px;
+    color: var(--text);
+    font-weight: 600;
+    margin-right: 4px;
+  }
+
+  .batch-btn {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 5px 10px;
+    font-size: 12.5px;
+  }
+
+  .batch-btn:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+
+  .batch-btn:disabled {
+    color: var(--text-faint);
+    cursor: not-allowed;
+  }
+
+  .batch-btn.danger {
+    color: var(--warn);
+  }
+
+  .batch-btn.danger:hover {
+    border-color: var(--warn);
+  }
+
+  .batch-btn.ghost {
+    background: none;
+    color: var(--text-muted);
+  }
+
+  .add-to {
+    display: flex;
+    gap: 6px;
+  }
+
+  .add-to select {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 5px 8px;
+    font-size: 12.5px;
+    max-width: 160px;
+  }
+
+  .list {
+    flex: 1;
+    overflow-y: auto;
+    min-height: 0;
+  }
+
+  .empty {
+    padding: 24px 16px;
+    color: var(--text-faint);
+  }
+</style>

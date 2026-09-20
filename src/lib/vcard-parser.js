@@ -1,0 +1,249 @@
+// vcard-parser.js
+// Wrapper that normalizes vCard 2.1 / 3.0 / 4.0 source files into one internal
+// contact model. Uses cozy-vcard for the well-behaved simple fields (FN, N,
+// ORG, TITLE, NOTE), but does NOT rely on it for TEL / EMAIL / ADR / URL or
+// X- custom fields: testing showed cozy-vcard silently drops any TEL/EMAIL
+// line that has no TYPE parameter (e.g. plain "TEL:555-1234"), and it drops
+// all X- lines outright. Since this project's hard rule is "never silently
+// drop a field," those four groups are parsed here directly from the raw,
+// unfolded lines instead.
+
+import VCardParser from 'cozy-vcard'
+import { newId } from './id.js'
+
+/** Unfold RFC 2425/6350 line continuations (a line starting with a single
+ * space or tab is a continuation of the previous line) and normalize
+ * line endings. */
+function unfoldLines(text) {
+  const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+  const lines = []
+  for (const line of rawLines) {
+    if ((line.startsWith(' ') || line.startsWith('\t')) && lines.length > 0) {
+      lines[lines.length - 1] += line.slice(1)
+    } else if (line.trim() !== '') {
+      lines.push(line)
+    }
+  }
+  return lines
+}
+
+function parseParams(paramsRaw) {
+  // paramsRaw looks like ";TYPE=CELL,PREF" or ";CELL;PREF" (2.1 style) or
+  // ";TYPE=cell" (4.0 lowercase). Returns { type: 'cell, pref', encoding, charset }
+  const out = { type: '', encoding: '', charset: '' }
+  if (!paramsRaw) return out
+  const parts = paramsRaw.split(';').filter(Boolean)
+  const types = []
+  for (const part of parts) {
+    const eq = part.indexOf('=')
+    if (eq === -1) {
+      // bare token, e.g. ";CELL" or ";PREF" (vCard 2.1 style type)
+      types.push(part.toLowerCase())
+      continue
+    }
+    const key = part.slice(0, eq).toUpperCase()
+    const val = part.slice(eq + 1)
+    if (key === 'TYPE') {
+      types.push(...val.split(',').map((v) => v.toLowerCase()))
+    } else if (key === 'ENCODING') {
+      out.encoding = val.toLowerCase()
+    } else if (key === 'CHARSET') {
+      out.charset = val
+    }
+  }
+  out.type = types.join(', ')
+  return out
+}
+
+/** Parse a single "KEY[;params]:value" line into { key, params, value }. */
+function parseLine(line) {
+  const idx = line.indexOf(':')
+  if (idx === -1) return null
+  const left = line.slice(0, idx)
+  const value = line.slice(idx + 1)
+  const semi = left.indexOf(';')
+  const key = (semi === -1 ? left : left.slice(0, semi)).trim()
+  const paramsRaw = semi === -1 ? '' : left.slice(semi)
+  return { key, params: parseParams(paramsRaw), value }
+}
+
+/** Reverse of the writer's escapeValue: \\ \, \; \n -> their literal chars.
+ * Needed for every field this file parses by hand (tel/email/url/adr/custom)
+ * — the simple fields handed to cozy-vcard (fn/n/org/title/note/nickname)
+ * already come back unescaped from that library. */
+function unescapeValue(value) {
+  return String(value ?? '').replace(/\\(.)/g, (_, ch) => {
+    if (ch === 'n' || ch === 'N') return '\n'
+    return ch // covers \\ -> \ , \, -> , , \; -> ; , and anything else defensively
+  })
+}
+
+/** Split on an unescaped separator only — "a\;b;c" splits into ["a;b", "c"],
+ * not three parts. Used for ADR's 7 semicolon-separated components, since a
+ * naive value.split(';') would also break on an escaped ';' inside one of
+ * them (a street address, say). */
+function splitEscaped(value, separator) {
+  const parts = []
+  let current = ''
+  for (let i = 0; i < value.length; i++) {
+    const ch = value[i]
+    if (ch === '\\' && i + 1 < value.length) {
+      current += ch + value[i + 1]
+      i++
+    } else if (ch === separator) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += ch
+    }
+  }
+  parts.push(current)
+  return parts
+}
+
+function splitAdr(value) {
+  // POBox;Ext;Street;City;Region;PostalCode;Country
+  const parts = splitEscaped(value, ';').map(unescapeValue)
+  while (parts.length < 7) parts.push('')
+  return {
+    poBox: parts[0] || '',
+    ext: parts[1] || '',
+    street: parts[2] || '',
+    city: parts[3] || '',
+    region: parts[4] || '',
+    postalCode: parts[5] || '',
+    country: parts[6] || '',
+  }
+}
+
+export function adrToDisplay(adr) {
+  return [adr.street, adr.city, [adr.region, adr.postalCode].filter(Boolean).join(' '), adr.country]
+    .filter(Boolean)
+    .join(', ')
+}
+
+
+// Fields handed off to cozy-vcard below — recognized here only so their
+// lines aren't ALSO captured as "unknown" (which would duplicate them on
+// export). Everything else that isn't tel/email/url/adr/X- is preserved
+// verbatim in unknownLines rather than silently dropped: PHOTO, BDAY,
+// CATEGORIES, REV, UID, and anything else a real-world export might contain.
+const SIMPLE_MODELED_KEYS = new Set(['fn', 'n', 'org', 'title', 'note', 'nickname'])
+
+/** Parse one contact block (array of unfolded lines + raw source text). */
+function parseContactBlock(lines, rawText) {
+  let sourceVersion = null
+  const tel = []
+  const email = []
+  const adr = []
+  const url = []
+  const custom = []
+  const unknownLines = []
+
+  for (const line of lines) {
+    if (/^VERSION:/i.test(line)) {
+      sourceVersion = line.split(':')[1]?.trim() || sourceVersion
+      continue
+    }
+    const parsed = parseLine(line)
+    if (!parsed) {
+      unknownLines.push(line) // malformed/colon-less line — keep verbatim rather than dropping it
+      continue
+    }
+    const keyLower = parsed.key.toLowerCase()
+
+    if (keyLower === 'tel') {
+      tel.push({ id: newId('tel'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type })
+    } else if (keyLower === 'email') {
+      email.push({ id: newId('email'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type })
+    } else if (keyLower === 'url') {
+      url.push({ id: newId('url'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type })
+    } else if (keyLower === 'adr') {
+      const parts = splitAdr(parsed.value)
+      adr.push({ id: newId('adr'), type: parsed.params.type, ...parts, display: adrToDisplay(parts) })
+    } else if (parsed.key.toUpperCase().startsWith('X-')) {
+      custom.push({ id: newId('x'), key: parsed.key, value: unescapeValue(parsed.value.trim()) })
+    } else if (!SIMPLE_MODELED_KEYS.has(keyLower)) {
+      unknownLines.push(line)
+    }
+  }
+
+  // Well-behaved simple fields: let cozy-vcard handle these (it copes with
+  // quoted-printable/charset decoding and vendor quirks for this subset).
+  let fn = '', n = '', org = '', title = '', note = '', nickname = ''
+  try {
+    const parser = new VCardParser(rawText)
+    const c = parser.contacts[0]
+    if (c) {
+      fn = c.fn || ''
+      n = c.n || ''
+      org = c.org || ''
+      title = c.title || ''
+      note = c.note || ''
+      nickname = c.nickname || ''
+    }
+  } catch {
+    // fall through with blanks; raw fields below still cover TEL/EMAIL/etc.
+  }
+  if (!fn) {
+    // fallback: derive from N, or first email/tel, so a row is never blank
+    const nameParts = n.split(';')
+    fn = [nameParts[1], nameParts[0]].filter(Boolean).join(' ') || email[0]?.value || tel[0]?.value || '(no name)'
+  }
+
+  const nParts = n.split(';')
+
+  return {
+    id: newId('c'),
+    sourceVersion: sourceVersion || 'unknown',
+    fn,
+    n: { family: nParts[0] || '', given: nParts[1] || '', additional: nParts[2] || '', prefix: nParts[3] || '', suffix: nParts[4] || '' },
+    org,
+    title,
+    nickname,
+    note,
+    tel,
+    email,
+    adr,
+    url,
+    custom,
+    unknownLines,
+    raw: rawText,
+  }
+}
+
+/** Parse a full .vcf file's text into { contacts, warnings }. */
+export function parseVCardFile(text) {
+  const lines = unfoldLines(text)
+  const blocks = []
+  let current = null
+  let currentRaw = []
+
+  for (const line of lines) {
+    if (/^BEGIN:VCARD$/i.test(line.trim())) {
+      current = []
+      currentRaw = [line]
+    } else if (/^END:VCARD$/i.test(line.trim())) {
+      if (current) {
+        currentRaw.push(line)
+        blocks.push({ lines: current, raw: currentRaw.join('\n') })
+      }
+      current = null
+    } else if (current) {
+      current.push(line)
+      currentRaw.push(line)
+    }
+  }
+
+  const contacts = blocks.map((b) => parseContactBlock(b.lines, b.raw))
+  const versionsSeen = new Set(contacts.map((c) => c.sourceVersion))
+  const warnings = []
+  if (versionsSeen.has('2.1')) {
+    warnings.push('Source file contains vCard 2.1 entries — some fields may have parsed lossily.')
+  }
+  if (contacts.length === 0) {
+    warnings.push('No BEGIN:VCARD / END:VCARD blocks were found in this file.')
+  }
+
+  return { contacts, warnings, versionsSeen: [...versionsSeen] }
+}

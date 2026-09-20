@@ -1,0 +1,269 @@
+# Architecture — Local vCard Manager
+
+This doc is for whoever (or whichever LLM) touches this code next. It explains
+the data model, why things are built the way they are, where the spec was
+deviated from and why, and what's genuinely untested. Read this before
+changing `src/lib/`.
+
+## What this is
+
+A Vite + Svelte 5 single-page app for viewing, editing, and moving contacts
+between vCard (`.vcf`) files, entirely client-side. No backend, no build-time
+or runtime network calls, no analytics. `npm run dev` and it works offline.
+
+## Tech stack
+
+- **Svelte 5**, written in the classic `export let` / `$:` / `on:click` style
+  throughout — not runes (`$state`/`$props`). This was a deliberate choice:
+  runes need module-scope reactive state to live in `.svelte.js` files, and
+  the classic `svelte/store` API (`writable`, `derived`, `get`) works in
+  plain `.js` files and — importantly — in plain Node scripts with no DOM.
+  That's what makes `scripts/verify-core-logic.mjs` possible (see below).
+- **Vite** for dev/build, no SvelteKit — this is a single-page app, not a
+  multi-route site, so there's no `+page.js`/routing layer to speak of.
+  `src/routes/index.svelte` is just where the top-level layout component
+  lives, matching the file layout the project spec suggested.
+- **cozy-vcard** for a handful of fields (see "Parser" below) — **not** for
+  everything, despite the spec's instruction to use it broadly. See
+  "Deviations from the spec" for why.
+- **SortableJS** for the drag gesture only, not for the actual data mutation
+  — see "Deviations from the spec".
+- No virtualized list library (no `@tanstack/virtual`, no
+  `svelte-virtual-list`), despite the spec suggesting one. Plain DOM
+  rendering was left as-is; see "Known limitations."
+
+## The data model
+
+Everything in the app operates on one internal contact shape, produced by
+`src/lib/vcard-parser.js` and consumed by every component and by
+`src/lib/vcard-writer.js`. If you're adding a feature, this is the shape to
+work with — don't reach into raw vCard text anywhere except inside the
+parser/writer:
+
+```js
+{
+  id: 'c-...',              // stable, unique within the app's lifetime
+  sourceVersion: '2.1' | '3.0' | '4.0' | 'unknown',
+  edited: true | undefined, // set once the contact has been through the editor
+
+  fn: 'Jane Doe',
+  n: { family, given, additional, prefix, suffix },  // all strings
+  org: '', title: '', nickname: '', note: '',
+
+  tel:   [{ id, value, type }],   // type is a free-text string like "cell, pref"
+  email: [{ id, value, type }],
+  url:   [{ id, value, type }],
+  adr:   [{ id, type, poBox, ext, street, city, region, postalCode, country, display }],
+  custom: [{ id, key, value }],   // X- fields, key includes the "X-" prefix
+
+  unknownLines: ['BDAY:1990-01-01', 'PHOTO;ENCODING=b;TYPE=JPEG:...', ...],
+  // ^ verbatim lines for any property the app doesn't model. Exists purely
+  // so export never silently drops data. Never shown in the structured
+  // edit UI — only visible via "Show original source", and passed straight
+  // through by the writer. See "Deviations from the spec" #3.
+
+  raw: 'BEGIN:VCARD\n...\nEND:VCARD', // the ORIGINAL block, unfolded but
+  // otherwise untouched, captured once at parse time and never rewritten.
+  // This is what "Show original source" displays. It intentionally goes
+  // stale relative to the live fields once a contact is edited — the UI
+  // labels it "(pre-edit)" in that case rather than pretending it's live.
+}
+```
+
+A "file" object (what lives in the `files` store) is:
+
+```js
+{ id: 'f-...', name: 'contacts.vcf', size: 1234, contacts: [...], warnings: [...], versionsSeen: ['3.0'] }
+```
+
+New/empty files (from "New file") have the same shape with `contacts: []`.
+
+## Module map
+
+```
+src/
+  lib/
+    vcard-parser.js   Text -> internal contact model. See "Parser" below.
+    vcard-writer.js   Internal contact model -> vCard 3.0 text. See "Writer" below.
+    file-state.js     The single source of truth: open files, active file,
+                       layout mode, selection, and every mutation (copy,
+                       move, batch ops, edit, create, close). No DOM
+                       dependency — everything here is Node-testable.
+    settings.js       localStorage-backed settings (currently just dragAction).
+    download.js       The one DOM-touching helper split out of file-state.js:
+                       triggers a browser file-save via a throwaway <a download>.
+    id.js             Shared id generator.
+  components/
+    Toolbar.svelte      Open/New-file buttons, file chips, layout toggle, settings gear.
+    Settings.svelte     Drag-action popover.
+    DropConfirm.svelte  "Ask each time" confirmation modal (handles 1 or N contacts).
+    BatchEditModal.svelte  Set one field across every selected contact.
+    FilePanel.svelte    Per-file list: filter, selection bar, export button,
+                         and the SortableJS instance (drag source + drop target).
+    ContactRow.svelte   One contact: checkbox, drag handle, expand/collapse,
+                         read-only detail grid OR <ContactEditor>, raw-source toggle.
+    ContactEditor.svelte  The inline edit form. Owns its own draft (a
+                           structuredClone of the contact) until Save.
+  routes/
+    index.svelte      Top-level layout: Toolbar + DropConfirm + either one
+                       FilePanel (tabs mode) or N side-by-side FilePanels.
+scripts/
+  verify-core-logic.mjs  Regression check for everything in src/lib. Run via
+                          `npm run verify`. No DOM, no Svelte compiler needed
+                          — plain Node against the store/parser/writer.
+examples/
+  sample.vcf          Mixed 2.1/3.0/4.0 fixture for manual testing.
+```
+
+## Parser (`vcard-parser.js`)
+
+Handles vCard 2.1, 3.0, and 4.0 input. The core design: **it parses every
+line itself**, and only asks `cozy-vcard` for six specific fields (`FN`,
+`N`, `ORG`, `TITLE`, `NOTE`, `NICKNAME`) that testing showed the library
+handles correctly, including quoted-printable/charset decoding.
+
+Everything else — `TEL`/`EMAIL`/`URL`/`ADR`, `X-` custom fields, and any
+property the app doesn't model at all (`BDAY`, `PHOTO`, `CATEGORIES`, `UID`,
+`REV`, ...) — is parsed by hand from the raw, unfolded lines and unescaped
+with the app's own `unescapeValue`/`splitEscaped` helpers.
+
+Property lines that don't match anything above (not one of the six simple
+fields, not tel/email/url/adr, not `X-*`) land verbatim in `unknownLines`.
+
+## Writer (`vcard-writer.js`)
+
+A genuinely thin serializer, as the spec asked for — it does not call
+`cozy-vcard`'s own writer at all. For every field the app models, it:
+
+- Always emits `VERSION:3.0`.
+- Uppercases and joins `TYPE=` params (`TEL;TYPE=CELL,PREF:`), never the
+  bare `TEL;CELL:` (2.1) or lowercase `TEL;type=cell` (4.0) forms.
+- Escapes `\`, `,`, `;`, and newlines per the vCard spec, and folds any
+  line over 75 characters with a single-space continuation prefix.
+
+For anything captured in `unknownLines` at parse time, it re-emits that
+line **verbatim** (through the same folding pass, nothing else). That line
+keeps whatever parameter syntax it arrived with — see deviation #3 below.
+
+## State flow
+
+`file-state.js` exports a handful of Svelte stores (`files`, `activeFileId`,
+`layoutMode`, `selection`, `pendingDrop`) and every function that mutates
+them. Components never mutate a file's `contacts` array directly — they
+always go through one of these functions:
+
+`loadFiles` · `createNewFile` · `closeFile` · `setActiveFile` ·
+`updateContact` · `batchCopyToFile` · `batchMoveToFile` · `batchRemove` ·
+`batchSetField` · `toggleSelect` · `setManySelected` · `clearSelection` ·
+`requestDrop` / `resolveDrop`
+
+Every one of them does one atomic `files.update(...)` (or `selection.update`)
+producing new array/object references, which is what makes Svelte's
+reactivity pick up the change. If you add a new mutation, follow that
+pattern — don't mutate a contact or file object in place.
+
+## Drag-and-drop wiring
+
+`FilePanel.svelte` creates one `SortableJS` instance per panel, all sharing
+`DRAG_GROUP` so any panel can be a source or target for any other. Key
+detail: **SortableJS is only used for the drag gesture and for knowing what
+was dropped where** (`evt.item.dataset.contactId`, `evt.from`/`evt.to`
+`data-file-id`). The moment `onAdd` fires, the handler calls
+`evt.item.remove()` immediately, deleting the DOM node SortableJS just
+inserted, and does the actual copy/move purely through `file-state.js`.
+Svelte then re-renders the real row from the store update.
+
+If the dragged row belongs to an active multi-selection in its source file,
+the whole selection moves/copies together (checked via `selection` at drop
+time) — that's how bulk drag-and-drop works without any special "bulk drag"
+mode.
+
+## Deviations from the spec (and why)
+
+1. **Parser doesn't route everything through cozy-vcard.** The spec said to
+   use it broadly. Testing found it silently drops any `TEL`/`EMAIL`/`URL`
+   line with no `TYPE` parameter, and drops all `X-` lines outright. Given
+   the spec's own explicit rule — never silently drop a field — that
+   library behavior couldn't be relied on, so those fields (plus anything
+   else unmodeled) are hand-parsed instead. cozy-vcard is still used for the
+   six simple fields it does handle correctly.
+
+2. **SortableJS's native `pull:true`/remove-from-source move mechanic isn't
+   used.** The spec's technical notes suggested it. Instead, every panel
+   uses `pull:'clone'` unconditionally, and the actual copy vs. move vs. ask
+   decision happens in JS against the `file-state.js` store, with the
+   SortableJS-inserted DOM node deleted on every drop so Svelte's own
+   re-render is the only thing that ever puts a row in the DOM. This avoids
+   two rendering systems (SortableJS's manual DOM mutation and Svelte's
+   virtual-DOM-free reactivity) fighting over the same list, which is a
+   known source of subtle bugs in Svelte+SortableJS integrations.
+
+3. **PHOTO and other unmodeled properties are passthrough, not
+   re-normalized to strict 3.0.** The spec's 3.0-only rule (e.g.
+   `ENCODING=b` not `ENCODING=BASE64`) is enforced for every field the app
+   models. For fields it doesn't model, `unknownLines` preserves the
+   *data* by re-emitting the original line verbatim — but if that line used
+   2.1- or 4.0-specific parameter syntax, that syntax survives too. Fully
+   normalizing arbitrary unmodeled properties would mean understanding
+   every vCard property that exists, which isn't a "thin serializer"
+   anymore. This is the same trade-off the spec already accepts for 2.1
+   sources in general ("some fields may have parsed lossily").
+
+4. **No virtualized list.** The spec suggested `@tanstack/virtual` or
+   `svelte-virtual-list` if contact counts might exceed a few hundred.
+   Plain DOM rendering was kept for simplicity; see "Known limitations."
+
+5. **Only `dragAction` is persisted to `localStorage`,** not the
+   tabs/side-by-side layout choice. The spec's settings section mentions
+   layout-default persistence as a *future* candidate ("room to add more
+   settings later"), and the build-order line for v0.4.0 specifically says
+   "drag-action toggle" — so layout persistence was left out rather than
+   added speculatively. `settings.js` is written so adding it later is a
+   one-line change (add a key to `DEFAULTS`, read/write it from `Toolbar`).
+
+## Known limitations (honestly)
+
+- **No browser-based end-to-end tests.** This environment had no way to
+  drive a real browser (no Playwright/Puppeteer with a working browser
+  binary). Verification took two forms: (a) `npm run build` succeeding,
+  which catches Svelte compile errors and bad imports, and (b)
+  `scripts/verify-core-logic.mjs`, which exercises the parser, writer, and
+  every `file-state.js` mutation directly in Node with `FileReader`/
+  `localStorage` stubbed. That script gives real confidence in the data
+  logic. It does **not** verify actual mouse-drag behavior, CSS layout, or
+  DOM event wiring — those were written carefully and reviewed, but never
+  clicked through in a real browser by an automated check. If something
+  visual seems off, that's the most likely place.
+- **No virtualization** — a file with, say, 2,000+ contacts will render
+  2,000+ DOM rows in one panel. Fine for "a few hundred" per the spec;
+  likely sluggish well beyond that.
+- **ADR/N component splitting assumes standard vCard escaping.** It's
+  escape-aware (won't break on an address containing a literal `;`), but it
+  hasn't been tested against deliberately adversarial input.
+- **Custom field keys are case-normalized to uppercase on save** (via the
+  editor's `normalizeCustomKey`) but are left as originally cased if never
+  edited. A file with both `X-abLabel` and `X-ABLABEL` from different
+  sources would show as two distinct custom fields, not merged.
+
+## How to verify a change
+
+```
+npm install
+npm run verify   # fast, no browser — run this after touching src/lib/
+npm run build    # catches Svelte/compile errors across all components
+npm run dev      # manual check in an actual browser
+```
+
+`scripts/verify-core-logic.mjs` is meant to be extended, not treated as
+fixed. If you add a new `file-state.js` function or change parser/writer
+behavior, add a `check(...)` for it in the matching section.
+
+## Build order (for context)
+
+Built incrementally, each version adding one thing on top of a working
+previous version — v0.1.0 file loading, v0.2.0 multi-panel layouts, v0.3.0
+drag-and-drop (copy only), v0.4.0 settings (copy/move/ask), v0.5.0 inline
+editing, v0.6.0 selection + batch ops, v0.7.0 new-file creation + the
+writer/export. There was no dedicated "fix bugs" version — bugs found while
+building a later version (e.g. the escaping bug the writer's own round-trip
+test caught) were fixed in place rather than deferred.

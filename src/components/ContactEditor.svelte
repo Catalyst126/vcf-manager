@@ -1,0 +1,371 @@
+<script>
+  import { newId } from '../lib/id.js'
+  import { adrToDisplay } from '../lib/vcard-parser.js'
+
+  export let contact
+  export let onSave = () => {}
+  export let onCancel = () => {}
+
+  // Edited in place, committed only on Save. Fresh clone each time this
+  // component is mounted (ContactRow mounts a new instance per edit session).
+  let draft = structuredClone(contact)
+
+  function addTel() {
+    draft.tel = [...draft.tel, { id: newId('tel'), value: '', type: '' }]
+  }
+  function addEmail() {
+    draft.email = [...draft.email, { id: newId('email'), value: '', type: '' }]
+  }
+  function addUrl() {
+    draft.url = [...draft.url, { id: newId('url'), value: '', type: '' }]
+  }
+  function addAdr() {
+    draft.adr = [
+      ...draft.adr,
+      { id: newId('adr'), type: '', poBox: '', ext: '', street: '', city: '', region: '', postalCode: '', country: '' },
+    ]
+  }
+  function addCustom() {
+    draft.custom = [...draft.custom, { id: newId('x'), key: 'X-', value: '' }]
+  }
+
+  function remove(listKey, id) {
+    draft[listKey] = draft[listKey].filter((item) => item.id !== id)
+  }
+
+  function normalizeCustomKey(key) {
+    const trimmed = key.trim().toUpperCase()
+    if (!trimmed) return 'X-CUSTOM'
+    return trimmed.startsWith('X-') ? trimmed : `X-${trimmed}`
+  }
+
+  function save() {
+    const finalized = {
+      ...draft,
+      fn: draft.fn.trim() || '(no name)',
+      tel: draft.tel.filter((t) => t.value.trim() !== ''),
+      email: draft.email.filter((e) => e.value.trim() !== ''),
+      url: draft.url.filter((u) => u.value.trim() !== ''),
+      adr: draft.adr
+        .filter((a) => [a.poBox, a.ext, a.street, a.city, a.region, a.postalCode, a.country].some((v) => v.trim() !== ''))
+        .map((a) => ({ ...a, display: adrToDisplay(a) })),
+      custom: draft.custom.filter((x) => x.key.trim() !== '').map((x) => ({ ...x, key: normalizeCustomKey(x.key) })),
+      edited: true,
+    }
+    onSave(finalized)
+  }
+</script>
+
+<div class="editor">
+  <div class="grid">
+    <label class="field">
+      <span class="label">Full name</span>
+      <input type="text" bind:value={draft.fn} />
+    </label>
+    <label class="field">
+      <span class="label">Prefix</span>
+      <input type="text" bind:value={draft.n.prefix} />
+    </label>
+    <label class="field">
+      <span class="label">Given</span>
+      <input type="text" bind:value={draft.n.given} />
+    </label>
+    <label class="field">
+      <span class="label">Additional</span>
+      <input type="text" bind:value={draft.n.additional} />
+    </label>
+    <label class="field">
+      <span class="label">Family</span>
+      <input type="text" bind:value={draft.n.family} />
+    </label>
+    <label class="field">
+      <span class="label">Suffix</span>
+      <input type="text" bind:value={draft.n.suffix} />
+    </label>
+    <label class="field">
+      <span class="label">Nickname</span>
+      <input type="text" bind:value={draft.nickname} />
+    </label>
+    <label class="field">
+      <span class="label">Org</span>
+      <input type="text" bind:value={draft.org} />
+    </label>
+    <label class="field">
+      <span class="label">Title</span>
+      <input type="text" bind:value={draft.title} />
+    </label>
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <span class="section-title">Phone</span>
+      <button class="add" on:click={addTel}>+ Add</button>
+    </div>
+    {#each draft.tel as t (t.id)}
+      <div class="multi-row">
+        <input class="type" type="text" placeholder="type" bind:value={t.type} />
+        <input class="value mono" type="text" placeholder="number" bind:value={t.value} />
+        <button class="remove" on:click={() => remove('tel', t.id)} aria-label="Remove phone number">×</button>
+      </div>
+    {/each}
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <span class="section-title">Email</span>
+      <button class="add" on:click={addEmail}>+ Add</button>
+    </div>
+    {#each draft.email as e (e.id)}
+      <div class="multi-row">
+        <input class="type" type="text" placeholder="type" bind:value={e.type} />
+        <input class="value mono" type="text" placeholder="address" bind:value={e.value} />
+        <button class="remove" on:click={() => remove('email', e.id)} aria-label="Remove email">×</button>
+      </div>
+    {/each}
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <span class="section-title">Address</span>
+      <button class="add" on:click={addAdr}>+ Add</button>
+    </div>
+    {#each draft.adr as a (a.id)}
+      <div class="adr-block">
+        <div class="adr-row">
+          <input class="type" type="text" placeholder="type" bind:value={a.type} />
+          <button class="remove" on:click={() => remove('adr', a.id)} aria-label="Remove address">×</button>
+        </div>
+        <div class="adr-grid">
+          <input type="text" placeholder="Street" bind:value={a.street} />
+          <input type="text" placeholder="City" bind:value={a.city} />
+          <input type="text" placeholder="Region" bind:value={a.region} />
+          <input type="text" placeholder="Postal code" bind:value={a.postalCode} />
+          <input type="text" placeholder="Country" bind:value={a.country} />
+          <input type="text" placeholder="PO box" bind:value={a.poBox} />
+          <input type="text" placeholder="Extended (e.g. suite)" bind:value={a.ext} />
+        </div>
+      </div>
+    {/each}
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <span class="section-title">URL</span>
+      <button class="add" on:click={addUrl}>+ Add</button>
+    </div>
+    {#each draft.url as u (u.id)}
+      <div class="multi-row">
+        <input class="type" type="text" placeholder="type" bind:value={u.type} />
+        <input class="value mono" type="text" placeholder="https://…" bind:value={u.value} />
+        <button class="remove" on:click={() => remove('url', u.id)} aria-label="Remove URL">×</button>
+      </div>
+    {/each}
+  </div>
+
+  <label class="field wide">
+    <span class="label">Note</span>
+    <textarea rows="3" bind:value={draft.note}></textarea>
+  </label>
+
+  <div class="section">
+    <div class="section-head">
+      <span class="section-title">Custom fields</span>
+      <button class="add" on:click={addCustom}>+ Add</button>
+    </div>
+    {#each draft.custom as x (x.id)}
+      <div class="multi-row">
+        <input class="type mono" type="text" placeholder="X-FIELD-NAME" bind:value={x.key} />
+        <input class="value mono" type="text" placeholder="value" bind:value={x.value} />
+        <button class="remove" on:click={() => remove('custom', x.id)} aria-label="Remove custom field">×</button>
+      </div>
+    {/each}
+  </div>
+
+  <div class="actions">
+    <button class="ghost" on:click={onCancel}>Cancel</button>
+    <button class="primary" on:click={save}>Save</button>
+  </div>
+</div>
+
+<style>
+  .editor {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    padding-top: 4px;
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(180px, 1fr));
+    gap: 10px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+  }
+
+  .field.wide {
+    width: 100%;
+  }
+
+  .label {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  input[type='text'],
+  textarea {
+    background: var(--panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 6px 8px;
+    font-family: inherit;
+    font-size: 13px;
+    width: 100%;
+  }
+
+  input.mono {
+    font-family: var(--font-mono);
+  }
+
+  textarea {
+    resize: vertical;
+    font-family: inherit;
+  }
+
+  input::placeholder,
+  textarea::placeholder {
+    color: var(--text-faint);
+  }
+
+  .section {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+  }
+
+  .section-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+  }
+
+  .section-title {
+    font-size: 11px;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.03em;
+  }
+
+  .add {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: var(--radius);
+    padding: 2px 8px;
+    font-size: 11.5px;
+  }
+
+  .add:hover {
+    color: var(--accent);
+    border-color: var(--accent);
+  }
+
+  .multi-row {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+  }
+
+  .multi-row .type {
+    flex: 0 0 110px;
+  }
+
+  .multi-row .value {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .adr-block {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .adr-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .adr-row .type {
+    flex: 0 0 140px;
+  }
+
+  .adr-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));
+    gap: 8px;
+  }
+
+  .remove {
+    flex-shrink: 0;
+    width: 24px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-faint);
+    border-radius: var(--radius);
+    line-height: 1;
+  }
+
+  .remove:hover {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding-top: 4px;
+    border-top: 1px solid var(--border-soft);
+  }
+
+  .ghost {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: var(--radius);
+    padding: 6px 14px;
+    font-size: 13px;
+  }
+
+  .ghost:hover {
+    color: var(--text);
+  }
+
+  .primary {
+    background: var(--accent);
+    color: #201405;
+    border: none;
+    font-weight: 600;
+    border-radius: var(--radius);
+    padding: 6px 16px;
+    font-size: 13px;
+  }
+
+  .primary:hover {
+    background: var(--accent-strong);
+  }
+</style>

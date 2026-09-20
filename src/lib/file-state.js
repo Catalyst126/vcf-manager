@@ -1,0 +1,261 @@
+// file-state.js
+// Holds the set of currently-open .vcf files. v0.1.0 only renders one panel
+// at a time (see routes/index.svelte), but the store already keeps a list
+// so v0.2.0 can add side-by-side / tab layouts without changing this shape.
+
+import { writable, derived, get } from 'svelte/store'
+import { parseVCardFile } from './vcard-parser.js'
+import { newId } from './id.js'
+
+export const MAX_RECOMMENDED_FILES = 5
+
+/** SortableJS group name shared by every FilePanel's contact list, so any
+ * panel can be a drag source or drop target for any other. */
+export const DRAG_GROUP = 'vcard-contacts'
+
+/** 'tabs' shows one active file at a time; 'sideBySide' shows every open
+ * file as its own column. Session-only for now — persisting the layout
+ * default alongside settings.js is a candidate for a later minor version,
+ * not required by the v0.4.0 build-order item (drag-action toggle only). */
+export const layoutMode = writable('tabs')
+
+let nextFileId = 1
+
+export const files = writable([]) // [{ id, name, size, contacts, warnings, versionsSeen }]
+export const activeFileId = writable(null)
+
+export const activeFile = derived([files, activeFileId], ([$files, $activeFileId]) =>
+  $files.find((f) => f.id === $activeFileId) ?? null
+)
+
+function readAsText(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result))
+    reader.onerror = () => reject(reader.error)
+    reader.readAsText(file, 'utf-8')
+  })
+}
+
+/** Load one or more File objects (from an <input type=file> or drop event). */
+export async function loadFiles(fileList) {
+  const incoming = Array.from(fileList)
+  const loaded = []
+  for (const file of incoming) {
+    const text = await readAsText(file)
+    const { contacts, warnings, versionsSeen } = parseVCardFile(text)
+    loaded.push({
+      id: `f-${nextFileId++}`,
+      name: file.name,
+      size: file.size,
+      contacts,
+      warnings,
+      versionsSeen,
+    })
+  }
+
+  files.update((current) => [...current, ...loaded])
+  if (loaded.length > 0) {
+    activeFileId.update((current) => current ?? loaded[0].id)
+  }
+  return loaded
+}
+
+/** Create a new, empty open file — the starting point for building a vCard
+ * from scratch by dragging contacts in from other open files. Auto-named to
+ * avoid colliding with an already-open file; switches to it immediately. */
+export function createNewFile() {
+  const existingNames = new Set(get(files).map((f) => f.name))
+  let name = 'untitled.vcf'
+  let n = 2
+  while (existingNames.has(name)) {
+    name = `untitled-${n}.vcf`
+    n++
+  }
+
+  const file = { id: `f-${nextFileId++}`, name, size: 0, contacts: [], warnings: [], versionsSeen: [] }
+  files.update((current) => [...current, file])
+  setActiveFile(file.id)
+  return file.id
+}
+
+export function closeFile(id) {
+  let remaining = []
+  files.update((current) => {
+    remaining = current.filter((f) => f.id !== id)
+    return remaining
+  })
+  activeFileId.update((current) => (current === id ? (remaining[0]?.id ?? null) : current))
+  selection.update((current) => {
+    if (!current.has(id)) return current
+    const next = new Map(current)
+    next.delete(id)
+    return next
+  })
+}
+
+export function setActiveFile(id) {
+  activeFileId.set(id)
+}
+
+/** Replace one contact in place after an inline edit. The caller (the
+ * editor) supplies the whole updated contact object, so every field —
+ * including ones the edit form didn't touch, like custom X- fields — comes
+ * along automatically rather than needing to be re-listed here. */
+export function updateContact(fileId, contactId, updatedContact) {
+  files.update((current) =>
+    current.map((f) =>
+      f.id === fileId ? { ...f, contacts: f.contacts.map((c) => (c.id === contactId ? updatedContact : c)) } : f
+    )
+  )
+}
+
+/** Deep-clone a contact, giving it a fresh top-level id so it's independent
+ * of the original once it lives in another file (sub-field ids like
+ * tel-xxx don't need to change — they only need to be unique within one
+ * contact's own arrays). */
+function cloneContact(contact) {
+  const copy = JSON.parse(JSON.stringify(contact))
+  copy.id = newId('c')
+  return copy
+}
+
+/**
+ * Copy any number of contacts from one open file into another, in one
+ * atomic store update. Returns the new contacts' ids (in the same order as
+ * contactIds), skipping any id that wasn't found.
+ */
+export function batchCopyToFile(sourceFileId, contactIds, targetFileId) {
+  if (!sourceFileId || !targetFileId || sourceFileId === targetFileId || contactIds.length === 0) return []
+
+  const sourceFile = get(files).find((f) => f.id === sourceFileId)
+  const idSet = new Set(contactIds)
+  const toCopy = sourceFile?.contacts.filter((c) => idSet.has(c.id)) ?? []
+  if (toCopy.length === 0) return []
+
+  const copies = toCopy.map(cloneContact)
+  files.update((current) =>
+    current.map((f) => (f.id === targetFileId ? { ...f, contacts: [...f.contacts, ...copies] } : f))
+  )
+  return copies.map((c) => c.id)
+}
+
+/**
+ * Move any number of contacts from one open file to another in one atomic
+ * update — same contacts, same ids, no duplicates left behind. Returns the
+ * ids that were actually found and moved.
+ */
+export function batchMoveToFile(sourceFileId, contactIds, targetFileId) {
+  if (!sourceFileId || !targetFileId || sourceFileId === targetFileId || contactIds.length === 0) return []
+
+  const sourceFile = get(files).find((f) => f.id === sourceFileId)
+  const idSet = new Set(contactIds)
+  const toMove = sourceFile?.contacts.filter((c) => idSet.has(c.id)) ?? []
+  if (toMove.length === 0) return []
+  const movedIds = new Set(toMove.map((c) => c.id))
+
+  files.update((current) =>
+    current.map((f) => {
+      if (f.id === sourceFileId) return { ...f, contacts: f.contacts.filter((c) => !movedIds.has(c.id)) }
+      if (f.id === targetFileId) return { ...f, contacts: [...f.contacts, ...toMove] }
+      return f
+    })
+  )
+  return [...movedIds]
+}
+
+/** Remove any number of contacts from one file in one atomic update. */
+export function batchRemove(fileId, contactIds) {
+  const idSet = new Set(contactIds)
+  files.update((current) =>
+    current.map((f) => (f.id === fileId ? { ...f, contacts: f.contacts.filter((c) => !idSet.has(c.id)) } : f))
+  )
+}
+
+/** Set one single-value field (fn/org/title/note) to the same value across
+ * every listed contact in one file, in one atomic update. Every other field
+ * on each contact — including custom X- fields — is left exactly as-is. */
+export function batchSetField(fileId, contactIds, fieldKey, value) {
+  const idSet = new Set(contactIds)
+  files.update((current) =>
+    current.map((f) =>
+      f.id === fileId
+        ? { ...f, contacts: f.contacts.map((c) => (idSet.has(c.id) ? { ...c, [fieldKey]: value, edited: true } : c)) }
+        : f
+    )
+  )
+}
+
+/** fileId -> Set<contactId>. Per-file so selecting in one file's panel
+ * doesn't affect another's, including in side-by-side layout. */
+export const selection = writable(new Map())
+
+function updateSelectionSet(fileId, updater) {
+  selection.update((current) => {
+    const next = new Map(current)
+    next.set(fileId, updater(new Set(next.get(fileId) ?? [])))
+    return next
+  })
+}
+
+export function toggleSelect(fileId, contactId) {
+  updateSelectionSet(fileId, (set) => {
+    set.has(contactId) ? set.delete(contactId) : set.add(contactId)
+    return set
+  })
+}
+
+/** Add or remove many ids from a file's selection at once — used by the
+ * "select all visible" checkbox, which should only affect what's currently
+ * shown under the active filter, not wipe out a selection made before
+ * filtering (hence add/remove rather than replacing the whole set). */
+export function setManySelected(fileId, contactIds, isSelected) {
+  updateSelectionSet(fileId, (set) => {
+    for (const id of contactIds) {
+      isSelected ? set.add(id) : set.delete(id)
+    }
+    return set
+  })
+}
+
+export function clearSelection(fileId) {
+  updateSelectionSet(fileId, () => new Set())
+}
+
+/** Set when settings.dragAction === 'ask' and a drop is awaiting the user's
+ * choice of Copy or Move. Null when there's nothing pending. A DropConfirm
+ * component (mounted once, at the app root) reads this to render the
+ * confirmation and calls resolveDrop() with the user's choice. Handles both
+ * a single contact and a bulk-selected drag with the same shape. */
+export const pendingDrop = writable(null)
+
+export function requestDrop(sourceFileId, contactIds, targetFileId) {
+  const ids = Array.isArray(contactIds) ? contactIds : [contactIds]
+  if (!sourceFileId || !targetFileId || sourceFileId === targetFileId || ids.length === 0) return
+
+  const all = get(files)
+  const sourceFile = all.find((f) => f.id === sourceFileId)
+  const targetFile = all.find((f) => f.id === targetFileId)
+  if (!sourceFile || !targetFile) return
+  const found = sourceFile.contacts.filter((c) => ids.includes(c.id))
+  if (found.length === 0) return
+
+  pendingDrop.set({
+    sourceFileId,
+    contactIds: found.map((c) => c.id),
+    targetFileId,
+    contactLabel: found.length === 1 ? found[0].fn : `${found.length} contacts`,
+    sourceFileName: sourceFile.name,
+    targetFileName: targetFile.name,
+  })
+}
+
+/** action is 'copy', 'move', or null/undefined to cancel. */
+export function resolveDrop(action) {
+  const drop = get(pendingDrop)
+  pendingDrop.set(null)
+  if (!drop) return
+  if (action === 'copy') batchCopyToFile(drop.sourceFileId, drop.contactIds, drop.targetFileId)
+  else if (action === 'move') batchMoveToFile(drop.sourceFileId, drop.contactIds, drop.targetFileId)
+  clearSelection(drop.sourceFileId)
+}

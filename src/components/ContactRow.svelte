@@ -1,0 +1,333 @@
+<script>
+  import ContactEditor from './ContactEditor.svelte'
+  import { updateContact, selection, toggleSelect } from '../lib/file-state.js'
+
+  export let contact
+  export let fileId
+
+  let open = false
+  let showRaw = false
+  let editing = false
+
+  $: isSelected = $selection.get(fileId)?.has(contact.id) ?? false
+
+  function startEdit() {
+    open = true
+    editing = true
+  }
+
+  function handleSave(updatedContact) {
+    updateContact(fileId, contact.id, updatedContact)
+    editing = false
+  }
+
+  function handleCancel() {
+    editing = false
+  }
+</script>
+
+<div class="row" class:open class:selected={isSelected} data-contact-id={contact.id}>
+  <div class="row-head">
+    <input
+      class="select-box"
+      type="checkbox"
+      checked={isSelected}
+      on:change={() => toggleSelect(fileId, contact.id)}
+      aria-label={`Select ${contact.fn}`}
+    />
+    <span class="drag-handle" aria-hidden="true" title="Drag to another open file">⠿</span>
+    <button class="summary" on:click={() => (open = !open)} aria-expanded={open}>
+      <span class="caret">{open ? '▾' : '▸'}</span>
+      <span class="fn">{contact.fn}</span>
+      {#if contact.org}<span class="org">{contact.org}</span>{/if}
+      <span class="preview">{contact.tel[0]?.value ?? contact.email[0]?.value ?? ''}</span>
+      {#if contact.edited}
+        <span class="badge edited" title="Modified since import">edited</span>
+      {/if}
+      {#if contact.sourceVersion === '2.1'}
+        <span class="badge warn" title="Parsed from vCard 2.1 — some fields may be lossy">2.1</span>
+      {/if}
+    </button>
+  </div>
+
+  {#if open}
+    <div class="details">
+      {#if editing}
+        <ContactEditor {contact} onSave={handleSave} onCancel={handleCancel} />
+      {:else}
+        <div class="grid">
+          <div class="field">
+            <span class="label">Name</span>
+            <span class="value">
+              {[contact.n.prefix, contact.n.given, contact.n.additional, contact.n.family, contact.n.suffix]
+                .filter(Boolean)
+                .join(' ') || '—'}
+            </span>
+          </div>
+          {#if contact.nickname}
+            <div class="field"><span class="label">Nickname</span><span class="value">{contact.nickname}</span></div>
+          {/if}
+          {#if contact.org}
+            <div class="field"><span class="label">Org</span><span class="value">{contact.org}</span></div>
+          {/if}
+          {#if contact.title}
+            <div class="field"><span class="label">Title</span><span class="value">{contact.title}</span></div>
+          {/if}
+
+          {#each contact.tel as t (t.id)}
+            <div class="field">
+              <span class="label">Tel{t.type ? ` (${t.type})` : ''}</span>
+              <span class="value mono">{t.value}</span>
+            </div>
+          {/each}
+
+          {#each contact.email as e (e.id)}
+            <div class="field">
+              <span class="label">Email{e.type ? ` (${e.type})` : ''}</span>
+              <span class="value mono">{e.value}</span>
+            </div>
+          {/each}
+
+          {#each contact.adr as a (a.id)}
+            <div class="field">
+              <span class="label">Address{a.type ? ` (${a.type})` : ''}</span>
+              <span class="value">{a.display || '—'}</span>
+            </div>
+          {/each}
+
+          {#each contact.url as u (u.id)}
+            <div class="field">
+              <span class="label">URL{u.type ? ` (${u.type})` : ''}</span>
+              <span class="value mono">{u.value}</span>
+            </div>
+          {/each}
+
+          {#if contact.note}
+            <div class="field wide"><span class="label">Note</span><span class="value">{contact.note}</span></div>
+          {/if}
+
+          {#each contact.custom as x (x.id)}
+            <div class="field wide">
+              <span class="label mono">{x.key}</span>
+              <span class="value mono">{x.value}</span>
+            </div>
+          {/each}
+        </div>
+
+        <div class="detail-actions">
+          <button class="raw-toggle" on:click={() => (showRaw = !showRaw)}>
+            {showRaw ? 'Hide' : 'Show'} original source{contact.edited ? ' (pre-edit)' : ''}
+          </button>
+          <button class="edit-btn" on:click={startEdit}>Edit</button>
+        </div>
+        {#if showRaw}
+          {#if contact.edited}
+            <p class="raw-note">This is the file as originally opened — the fields above reflect your edits.</p>
+          {/if}
+          <pre class="raw">{contact.raw}</pre>
+        {/if}
+      {/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .row {
+    border-bottom: 1px solid var(--border-soft);
+  }
+
+  .row-head {
+    display: flex;
+    align-items: stretch;
+  }
+
+  .row.selected .row-head {
+    background: var(--accent-soft);
+  }
+
+  .select-box {
+    flex-shrink: 0;
+    width: 30px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .drag-handle {
+    flex-shrink: 0;
+    width: 22px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--text-faint);
+    cursor: grab;
+  }
+
+  .drag-handle:hover {
+    color: var(--accent);
+  }
+
+  .summary {
+    flex: 1;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: none;
+    border: none;
+    color: var(--text);
+    text-align: left;
+    padding: 9px 14px 9px 0;
+  }
+
+  .summary:hover {
+    background: var(--panel-alt);
+  }
+
+  .caret {
+    color: var(--text-faint);
+    width: 10px;
+    flex-shrink: 0;
+  }
+
+  .fn {
+    font-weight: 600;
+    flex-shrink: 0;
+    min-width: 160px;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .org {
+    color: var(--text-muted);
+    font-size: 12.5px;
+    flex-shrink: 0;
+    max-width: 200px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .preview {
+    color: var(--text-faint);
+    font-family: var(--font-mono);
+    font-size: 12.5px;
+    margin-left: auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .badge {
+    font-size: 10px;
+    font-family: var(--font-mono);
+    border-radius: 3px;
+    padding: 1px 5px;
+    flex-shrink: 0;
+  }
+
+  .badge.warn {
+    color: var(--warn);
+    background: var(--warn-soft);
+  }
+
+  .badge.edited {
+    color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .details {
+    padding: 4px 14px 16px 34px;
+    background: var(--panel-alt);
+  }
+
+  .grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 8px 20px;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: 1px;
+    min-width: 0;
+  }
+
+  .field.wide {
+    grid-column: 1 / -1;
+  }
+
+  .label {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  .value {
+    color: var(--text);
+    word-break: break-word;
+  }
+
+  .mono {
+    font-family: var(--font-mono);
+    font-size: 13px;
+  }
+
+  .raw-toggle {
+    margin-top: 12px;
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: var(--radius);
+    padding: 4px 10px;
+    font-size: 12px;
+  }
+
+  .raw-toggle:hover {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+
+  .detail-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+  }
+
+  .edit-btn {
+    margin-top: 12px;
+    background: var(--accent);
+    color: #201405;
+    border: none;
+    font-weight: 600;
+    border-radius: var(--radius);
+    padding: 4px 12px;
+    font-size: 12px;
+  }
+
+  .edit-btn:hover {
+    background: var(--accent-strong);
+  }
+
+  .raw-note {
+    margin: 10px 0 0;
+    color: var(--text-faint);
+    font-size: 11.5px;
+  }
+
+  .raw {
+    margin-top: 8px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    padding: 10px 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--text-muted);
+    white-space: pre-wrap;
+    word-break: break-word;
+    max-height: 260px;
+    overflow-y: auto;
+  }
+</style>

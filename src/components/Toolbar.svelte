@@ -1,0 +1,252 @@
+<script>
+  import { files, activeFileId, layoutMode, loadFiles, closeFile, setActiveFile, createNewFile, MAX_RECOMMENDED_FILES } from '../lib/file-state.js'
+  import Settings from './Settings.svelte'
+
+  let fileInput
+  let settingsOpen = false
+
+  async function onPick(e) {
+    if (e.target.files?.length) {
+      await loadFiles(e.target.files)
+    }
+    e.target.value = ''
+  }
+</script>
+
+<div class="toolbar">
+  <div class="brand">
+    <span class="mark">◆</span>
+    <span class="name">vCard Manager</span>
+  </div>
+
+  <div class="chips">
+    {#each $files as f (f.id)}
+      <button
+        class="chip"
+        class:active={$layoutMode === 'tabs' && f.id === $activeFileId}
+        on:click={() => setActiveFile(f.id)}
+        title={f.name}
+      >
+        <span class="chip-name">{f.name}</span>
+        <span class="chip-count">{f.contacts.length}</span>
+        <span
+          class="chip-close"
+          role="button"
+          tabindex="0"
+          on:click|stopPropagation={() => closeFile(f.id)}
+          on:keydown|stopPropagation={(e) => e.key === 'Enter' && closeFile(f.id)}
+          aria-label={`Close ${f.name}`}
+        >
+          ×
+        </span>
+      </button>
+    {/each}
+  </div>
+
+  {#if $files.length > 1}
+    <div class="layout-toggle" role="group" aria-label="Panel layout">
+      <button class:active={$layoutMode === 'tabs'} on:click={() => layoutMode.set('tabs')}>Tabs</button>
+      <button class:active={$layoutMode === 'sideBySide'} on:click={() => layoutMode.set('sideBySide')}>
+        Side-by-side
+      </button>
+    </div>
+  {/if}
+
+  {#if $files.length > MAX_RECOMMENDED_FILES}
+    <span class="many-files-hint" title="Nothing breaks past this — it just isn't the tuned case">
+      {$files.length} files open
+    </span>
+  {/if}
+
+  <button class="new-btn" on:click={createNewFile}>New file</button>
+  <button class="open-btn" on:click={() => fileInput.click()}>Open .vcf file(s)</button>
+  <input
+    bind:this={fileInput}
+    type="file"
+    accept=".vcf,text/vcard,text/x-vcard"
+    multiple
+    hidden
+    on:change={onPick}
+  />
+
+  <div class="settings-anchor">
+    <button
+      class="icon-btn"
+      class:active={settingsOpen}
+      on:click={() => (settingsOpen = !settingsOpen)}
+      aria-label="Settings"
+      aria-expanded={settingsOpen}
+    >
+      ⚙
+    </button>
+    {#if settingsOpen}
+      <Settings onClose={() => (settingsOpen = false)} />
+    {/if}
+  </div>
+</div>
+
+<style>
+  .toolbar {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 16px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+
+  .brand {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-weight: 600;
+    color: var(--text);
+    flex-shrink: 0;
+  }
+
+  .mark {
+    color: var(--accent);
+    font-size: 12px;
+  }
+
+  .chips {
+    display: flex;
+    gap: 6px;
+    overflow-x: auto;
+    flex: 1;
+    min-width: 0;
+  }
+
+  .chip {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: var(--radius);
+    padding: 5px 6px 5px 10px;
+    white-space: nowrap;
+    max-width: 220px;
+  }
+
+  .chip.active {
+    color: var(--text);
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+
+  .chip-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .chip-count {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--text-faint);
+    background: var(--panel);
+    border-radius: 10px;
+    padding: 1px 6px;
+  }
+
+  .chip-close {
+    color: var(--text-faint);
+    padding: 0 2px;
+    border-radius: 3px;
+    line-height: 1;
+  }
+
+  .chip-close:hover {
+    color: var(--warn);
+  }
+
+  .layout-toggle {
+    display: flex;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+    flex-shrink: 0;
+  }
+
+  .layout-toggle button {
+    background: var(--panel-alt);
+    color: var(--text-muted);
+    border: none;
+    padding: 7px 12px;
+    font-size: 12.5px;
+  }
+
+  .layout-toggle button + button {
+    border-left: 1px solid var(--border);
+  }
+
+  .layout-toggle button.active {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+
+  .layout-toggle button:hover:not(.active) {
+    color: var(--text);
+  }
+
+  .many-files-hint {
+    flex-shrink: 0;
+    font-size: 11px;
+    color: var(--text-faint);
+    font-family: var(--font-mono);
+  }
+
+  .new-btn {
+    flex-shrink: 0;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+  }
+
+  .new-btn:hover {
+    border-color: var(--accent);
+  }
+
+  .open-btn {
+    flex-shrink: 0;
+    background: var(--accent);
+    color: #201405;
+    border: none;
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+  }
+
+  .open-btn:hover {
+    background: var(--accent-strong);
+  }
+
+  .settings-anchor {
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .icon-btn {
+    width: 32px;
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: var(--radius);
+    font-size: 14px;
+  }
+
+  .icon-btn:hover,
+  .icon-btn.active {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+</style>

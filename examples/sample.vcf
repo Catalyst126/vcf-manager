@@ -1,0 +1,38 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Jane Doe
+N:Doe;Jane;;;
+ORG:Acme Corp
+TITLE:Engineer
+TEL;TYPE=CELL:+1 555 111 2222
+TEL;TYPE=HOME:+1 555 333 4444
+EMAIL;TYPE=WORK:jane@acme.com
+ADR;TYPE=HOME:;;123 Main St;Springfield;IL;62704;USA
+NOTE:Met at conference
+X-CUSTOM-FIELD:some custom value
+END:VCARD
+BEGIN:VCARD
+VERSION:2.1
+N:Smith;Bob;;;
+FN:Bob Smith
+TEL;CELL:555-9876
+EMAIL;INTERNET:bob@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+FN:Ann Lee
+N:Lee;Ann;;;
+TEL:555-1234
+EMAIL:ann@example.com
+X-SOMETHING:kept-too
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Folded;Long;;;
+FN:Long
+ Folded
+ Name
+NOTE:This note is split
+ across multiple lines
+ via RFC folding.
+END:VCARD
