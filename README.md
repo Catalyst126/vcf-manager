@@ -1,23 +1,32 @@
-# Local vCard Manager — v0.7.0
+# Local vCard Manager — v0.7.1
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
 ## Run it
 
 ```
-npm install
-npm run dev
+npm.cmd install
+npm.cmd run start
 ```
 
-Run `npm run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store).
+`start` builds the app and serves `dist/` with Vite preview at **http://127.0.0.1:4173**. The server binds to `127.0.0.1` only, so no other device on your network can connect, and `strictPort` makes it fail instead of silently choosing another port. On Windows you can also double-click `start.cmd` in the project folder.
 
-Open the printed `localhost` URL. Requires a local dev server (or `npm run build` + `npm run preview`) rather than double-clicking `dist/index.html` directly, since the app is loaded as ES modules and browsers block those over `file://`. No network access is required once the page has loaded — you can disconnect from the internet or check DevTools → Network to confirm nothing goes out.
+For iterative development, `npm.cmd run dev` still starts the Vite dev server. Run `npm.cmd run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store).
+
+Don't double-click `dist/index.html` directly: the app is loaded as ES modules and browsers block those over `file://`. No network access is required at all — open the page, then disconnect from the internet or check DevTools → Network; every request is local and nothing goes out.
 
 A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away.
 
 See **ARCHITECTURE.md** for the internal contact data model, module map, and
 an honest list of where this build deviates from the original spec and why
 — read that before making changes, especially to `src/lib/`.
+
+## What v0.7.1 does
+
+- Added `npm.cmd run start`: builds the app, then serves `dist/` with `vite preview` on `http://127.0.0.1:4173`.
+- The preview server is bound to `127.0.0.1` only, with `strictPort` enabled, so it is unreachable from other devices on the network.
+- Added `start.cmd` for double-click launching from the project folder.
+- Verified the production build makes no runtime network calls and works fully offline. No UI or behavior changes.
 
 ## What v0.7.0 does
 
