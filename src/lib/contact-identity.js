@@ -185,8 +185,15 @@ export function buildContactIndex(contacts) {
 
 const REASON_RANK = { uid: 0, email: 1, 'phone-name': 2, name: 3 }
 
-/** Best match for one contact inside an index, or null. */
-export function findMatch(contact, index) {
+/**
+ * Best match for one contact inside an index, or null.
+ *
+ * `exclude` lets a caller that needs one-to-one pairing (compareTwoFiles)
+ * skip contacts that are already taken. The best remaining candidate wins,
+ * so duplicate contacts in either file pair with duplicates in the other
+ * instead of all collapsing onto the same contact.
+ */
+export function findMatch(contact, index, exclude = null) {
   const candidates = new Set()
 
   const uid = getUid(contact)
@@ -212,6 +219,7 @@ export function findMatch(contact, index) {
   let best = null
   let bestRank = Infinity
   for (const candidate of candidates) {
+    if (exclude?.has(candidate)) continue
     const result = matchContacts(contact, candidate)
     if (!result) continue
     const rank = REASON_RANK[result.reason]

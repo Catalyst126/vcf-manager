@@ -67,7 +67,13 @@ export function compareForCleanup(targetFile, referenceFiles, options = {}) {
   }
 }
 
-/** Pair every contact in A with its best match in B. */
+/**
+ * Pair every contact in A with its best match in B.
+ *
+ * Pairing is one-to-one: once a B contact is paired, it cannot be reused, so
+ * duplicate contacts in one file line up with duplicates in the other instead
+ * of inflating the match count. Comparisons never mutate either file.
+ */
 export function compareTwoFiles(fileA, fileB) {
   const index = buildContactIndex(fileB.contacts)
   const matchedA = new Set()
@@ -75,7 +81,7 @@ export function compareTwoFiles(fileA, fileB) {
   const pairs = []
 
   for (const a of fileA.contacts) {
-    const match = findMatch(a, index)
+    const match = findMatch(a, index, matchedB)
     if (!match) continue
     matchedA.add(a)
     matchedB.add(match.contact)
@@ -92,6 +98,7 @@ export function compareTwoFiles(fileA, fileB) {
     pairs,
     onlyA: fileA.contacts.filter((c) => !matchedA.has(c)),
     onlyB: fileB.contacts.filter((c) => !matchedB.has(c)),
+    weakCount: pairs.filter((p) => p.strength === 'weak').length,
   }
 }
 
@@ -130,7 +137,16 @@ function setRow(label, aItems, bItems, keyOf, textOf = taggedText) {
 
 function namePartsLine(n) {
   if (!n) return ''
-  return [n.family, n.given, n.additional, n.prefix, n.suffix].map((p) => clean(p)).join('; ')
+  return [
+    ['Family', n.family],
+    ['Given', n.given],
+    ['Additional', n.additional],
+    ['Prefix', n.prefix],
+    ['Suffix', n.suffix],
+  ]
+    .filter(([, value]) => clean(value))
+    .map(([label, value]) => `${label}: ${clean(value)}`)
+    .join(' · ')
 }
 
 function addressKey(adr) {

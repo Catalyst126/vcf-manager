@@ -1,9 +1,11 @@
 <script>
   import { activeFileId, createFileFromContacts, files } from '../lib/file-state.js'
   import { compareForCleanup, MATCH_REASON_LABELS } from '../lib/compare.js'
+  import ContactCompare from './ContactCompare.svelte'
 
   export let onClose = () => {}
 
+  let tab = 'cleanup'
   let targetId = $activeFileId ?? $files[0]?.id ?? ''
   let selectedRefIds = []
   let includeWeak = false
@@ -49,7 +51,7 @@
 <svelte:window on:keydown={onKeydown} />
 
 <div class="backdrop" on:click={(e) => e.target === e.currentTarget && onClose()} role="presentation">
-  <div class="dialog" role="dialog" aria-label="Compare files" aria-modal="true" tabindex="-1">
+  <div class="dialog" class:wide={tab === 'compare' && !result} role="dialog" aria-label="Compare files" aria-modal="true" tabindex="-1">
     {#if result}
       <p class="title">Done</p>
       <p class="message">Created <strong>{result.name}</strong> with {result.count} contacts.</p>
@@ -59,12 +61,21 @@
     {:else}
       <p class="title">Compare files</p>
 
+      <div class="tabs" role="tablist">
+        <button role="tab" aria-selected={tab === 'cleanup'} class:active={tab === 'cleanup'} on:click={() => (tab = 'cleanup')}>
+          Clean up
+        </button>
+        <button role="tab" aria-selected={tab === 'compare'} class:active={tab === 'compare'} on:click={() => (tab = 'compare')}>
+          Compare contacts
+        </button>
+      </div>
+
       {#if $files.length < 2}
         <p class="hint">Open at least two files to compare.</p>
         <div class="actions">
           <button class="ghost" on:click={onClose}>Close</button>
         </div>
-      {:else}
+      {:else if tab === 'cleanup'}
         <p class="section-title">Clean up a file</p>
 
         <label class="field">
@@ -132,6 +143,8 @@
             Create cleaned file
           </button>
         </div>
+      {:else}
+        <ContactCompare />
       {/if}
     {/if}
   </div>
@@ -161,6 +174,37 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+  }
+
+  .dialog.wide {
+    width: 780px;
+  }
+
+  .tabs {
+    display: flex;
+    gap: 16px;
+    border-bottom: 1px solid var(--border);
+    margin-top: -4px;
+  }
+
+  .tabs button {
+    background: none;
+    border: none;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    padding: 6px 2px;
+    margin-bottom: -1px;
+    color: var(--text-faint);
+    font-size: 12.5px;
+  }
+
+  .tabs button:hover {
+    color: var(--text);
+  }
+
+  .tabs button.active {
+    color: var(--text);
+    border-bottom-color: var(--accent);
   }
 
   .title {

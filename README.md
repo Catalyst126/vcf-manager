@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.9.0
+# Local vCard Manager — v0.9.1
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -20,6 +20,15 @@ A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample
 See **ARCHITECTURE.md** for the internal contact data model, module map, and
 an honest list of where this build deviates from the original spec and why
 — read that before making changes, especially to `src/lib/`.
+
+## What v0.9.1 does
+
+- The **Compare** dialog now has a **Compare contacts** tab that compares any two open files.
+- It reports how many contacts are in both files, only in the first, and only in the second — using the same matching rules as the cleanup feature.
+- Each matched pair shows why it matched (same UID, same email, same name and phone, or name only) and whether the contacts are identical or how many fields differ.
+- Expand any contact for a field-by-field table. Differing rows are highlighted, missing values show `—`, and reordered phone/email/URL lists are not treated as differences.
+- Matching is one-to-one, so duplicate contacts line up with duplicates instead of collapsing onto one contact or inflating the counts.
+- A filter box narrows all three lists. Comparison is read-only: neither file is changed.
 
 ## What v0.9.0 does
 
@@ -115,7 +124,9 @@ src/
     ContactRow.svelte   # one contact row; checkbox, drag handle, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
     BatchEditModal.svelte # set one field across every selected contact
-    CompareModal.svelte # "Clean up a file" comparison dialog
+    CompareModal.svelte # tabbed Compare dialog: cleanup + contact comparison
+    ContactCompare.svelte # two-file contact comparison: matched/only lists, filter
+    ContactDiff.svelte  # field-by-field table for one contact (or one side only)
   routes/
     index.svelte      # main layout
 scripts/

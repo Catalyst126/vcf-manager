@@ -107,8 +107,13 @@ src/
     Settings.svelte     Drag-action popover.
     DropConfirm.svelte  "Ask each time" confirmation modal (handles 1 or N contacts).
     BatchEditModal.svelte  Set one field across every selected contact.
-    CompareModal.svelte "Clean up a file" dialog: pick a target + reference
-                        files, preview keep/remove counts, create a cleaned copy.
+    CompareModal.svelte Tabbed dialog: "Clean up" (pick a target + reference
+                        files, preview keep/remove counts, create a cleaned
+                        copy) and "Compare contacts".
+    ContactCompare.svelte  Two-file contact comparison: matched pairs, only-A,
+                        only-B, filter, expandable rows. Read-only.
+    ContactDiff.svelte  Field-by-field diff table for one pair (or one contact
+                        against a missing side).
     FilePanel.svelte    Per-file list: filter, selection bar, export button,
                          and the SortableJS instance (drag source + drop target).
     ContactRow.svelte   One contact: checkbox, drag handle, expand/collapse,
@@ -214,6 +219,31 @@ the cleanup dialog leaves them out unless the user ticks the box.
 in any selected reference file. Selecting only Beta therefore keeps Gamma
 copies that are already inside Alpha, which is exactly the Alpha/Beta/Gamma
 workflow.
+
+`compareTwoFiles(a, b)` is the read-only general comparison. It pairs in file
+order and is **one-to-one**: `findMatch` receives the set of already-paired B
+contacts and skips them, so two identical contacts in A pair with two identical
+contacts in B, and an unmatched duplicate is reported honestly as only-A or
+only-B instead of inflating the match count. Neither file is mutated.
+
+`diffContacts(a, b)` returns 13 `{ label, a, b, same }` rows for the UI:
+Full name, Name parts, Organization, Title, Nickname, Note, Phone, Email,
+Address, URL, Custom fields, UID, Other properties. Multi-value rows compare
+normalized key sets (so reordering the same phones/emails is not a
+difference) while displaying each side in its original order. Either side may
+be `null`, which renders as missing for contacts that exist in only one file.
+
+## Contact comparison (`ContactCompare.svelte` + `ContactDiff.svelte`)
+
+The second tab is purely a view over `compareTwoFiles`/`diffContacts`.
+`ContactCompare` stores the two selected file ids, derives the resolved files
+from the `files` store without writing back inside a reactive statement (that
+would be the same cycle the cleanup tab hit), and shows matched/only-A/only-B
+sections. Each row expands into `ContactDiff`, a fixed-layout table with
+differing rows highlighted and `—` for missing values. Filtering passes the
+query into the predicate explicitly: Svelte's compiler only tracks dependencies
+it can see, so a helper that closed over the query would leave filtered lists
+stale.
 
 `countMissingUid` is read-only. `addMissingUids` follows the same one-atomic-
 update rule as the mutations above, but only rewrites contacts that lack a
@@ -329,6 +359,7 @@ previous version — v0.1.0 file loading, v0.2.0 multi-panel layouts, v0.3.0
 drag-and-drop (copy only), v0.4.0 settings (copy/move/ask), v0.5.0 inline
 editing, v0.6.0 selection + batch ops, v0.7.0 new-file creation + the
 writer/export, v0.8.0 missing-UID detection + repair, v0.9.0 file cleanup
-comparison (Alpha/Beta/Gamma). There was no dedicated "fix bugs" version —
+comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison. There was no
+dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.

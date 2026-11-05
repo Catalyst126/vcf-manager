@@ -72,7 +72,7 @@ const {
 } = await import('../src/lib/file-state.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
 const { matchContacts } = await import('../src/lib/contact-identity.js')
-const { compareForCleanup, compareTwoFiles } = await import('../src/lib/compare.js')
+const { compareForCleanup, compareTwoFiles, diffContacts } = await import('../src/lib/compare.js')
 
 console.log('\n== parser + writer ==')
 {
@@ -299,6 +299,108 @@ console.log('\n== compare: clean up Alpha vs Beta vs Gamma ==')
   check('compareTwoFiles pairs the two Beta contacts', twoFiles.pairs.length === 2)
   check('compareTwoFiles reports four Alpha-only contacts', twoFiles.onlyA.length === 4)
   check('compareTwoFiles reports no Beta-only contacts', twoFiles.onlyB.length === 0)
+}
+
+console.log('\n== compare: contact-level field diffs ==')
+{
+  const make = (over = {}) => ({
+    fn: 'Jane Doe',
+    n: { family: 'Doe', given: 'Jane', additional: '', prefix: '', suffix: '' },
+    org: '',
+    title: '',
+    nickname: '',
+    note: '',
+    tel: [],
+    email: [],
+    url: [],
+    adr: [],
+    custom: [],
+    unknownLines: [],
+    ...over,
+  })
+  const row = (rows, label) => rows.find((r) => r.label === label)
+
+  const jane = make()
+  const identical = diffContacts(jane, make())
+  check('identical contacts produce no differences', identical.every((r) => r.same))
+  check('identical contacts still report every field', identical.length === 13)
+
+  const changed = diffContacts(jane, make({ org: 'Other Co', title: 'Director', note: 'Met at a conference' }))
+  check('changed organization is highlighted', row(changed, 'Organization').same === false)
+  check('changed title is highlighted', row(changed, 'Title').same === false)
+  check('changed note is highlighted', row(changed, 'Note').same === false)
+  check('unchanged full name stays equal', row(changed, 'Full name').same === true)
+  check('exactly the changed text fields differ', changed.filter((r) => !r.same).length === 3)
+
+  const reorderedA = make({
+    tel: [
+      { type: 'CELL', value: '+1 555 111 2222' },
+      { type: 'HOME', value: '+1 555 333 4444' },
+    ],
+    email: [
+      { type: 'WORK', value: 'jane@acme.com' },
+      { type: 'HOME', value: 'jane@home.com' },
+    ],
+  })
+  const reorderedB = make({
+    tel: [
+      { type: 'HOME', value: '+1 555 333 4444' },
+      { type: 'CELL', value: '+1 555 111 2222' },
+    ],
+    email: [
+      { type: 'HOME', value: 'jane@home.com' },
+      { type: 'WORK', value: 'jane@acme.com' },
+    ],
+  })
+  const reordered = diffContacts(reorderedA, reorderedB)
+  check('reordered phone values are not a difference', row(reordered, 'Phone').same)
+  check('reordered email values are not a difference', row(reordered, 'Email').same)
+  check('reordered values keep their original display order', row(reordered, 'Phone').a.startsWith('CELL'))
+
+  const addedEmail = diffContacts(jane, make({ email: [{ type: 'WORK', value: 'jane@acme.com' }] }))
+  check('an added email is highlighted', row(addedEmail, 'Email').same === false)
+
+  const oneSided = diffContacts(jane, null)
+  check('a one-sided diff marks differences', oneSided.some((r) => !r.same))
+  check('a missing contact renders its values as empty', row(oneSided, 'Full name').b === '')
+
+  const noName = make({ n: { family: '', given: '', additional: '', prefix: '', suffix: '' } })
+  check('an empty name-parts row stays empty', row(diffContacts(noName, noName), 'Name parts').a === '')
+  check(
+    'name parts are labelled so gaps are unambiguous',
+    row(diffContacts(jane, jane), 'Name parts').a === 'Family: Doe · Given: Jane'
+  )
+}
+
+console.log('\n== compare: one-to-one pairing ==')
+{
+  const fileWith = (name, text) => ({ id: name, name, contacts: parseVCardFile(text).contacts })
+
+  const twoA = fileWith(
+    'two-a.vcf',
+    vcard('Same Person', 'EMAIL:same@example.com\n') + vcard('Same Person', 'EMAIL:same@example.com\n')
+  )
+  const oneB = fileWith('one-b.vcf', vcard('Same Person', 'EMAIL:same@example.com\n'))
+  const beforeA = JSON.stringify(twoA)
+  const beforeB = JSON.stringify(oneB)
+
+  const result = compareTwoFiles(twoA, oneB)
+  check('duplicate A contacts pair one-to-one', result.pairs.length === 1)
+  check('the unpaired duplicate is reported as only-A', result.onlyA.length === 1)
+  check('the single B contact is not paired twice', result.onlyB.length === 0)
+  check('compareTwoFiles leaves file A untouched', JSON.stringify(twoA) === beforeA)
+  check('compareTwoFiles leaves file B untouched', JSON.stringify(oneB) === beforeB)
+
+  const oneA = fileWith('one-a.vcf', vcard('Same Person', 'EMAIL:same@example.com\n'))
+  const twoB = fileWith(
+    'two-b.vcf',
+    vcard('Same Person', 'EMAIL:same@example.com\n') + vcard('Same Person', 'EMAIL:same@example.com\n')
+  )
+  const reverse = compareTwoFiles(oneA, twoB)
+  check('one-to-one pairing also holds when B has duplicates', reverse.pairs.length === 1 && reverse.onlyB.length === 1)
+
+  const weak = compareTwoFiles(fileWith('weak-a.vcf', vcard('Only Name')), fileWith('weak-b.vcf', vcard('Only Name')))
+  check('name-only pairs are counted as weak', weak.pairs.length === 1 && weak.weakCount === 1)
 }
 
 console.log('\n== file-state: copy / move / batch / selection ==')
