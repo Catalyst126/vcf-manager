@@ -1,0 +1,18 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:No UID One
+N:One;No UID;;;
+TEL;TYPE=CELL:+1 555 0100
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:No UID Two
+N:Two;No UID;;;
+EMAIL:two@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:No UID Three
+N:Three;No UID;;;
+NOTE:Third card in the missing-UID fixture
+END:VCARD

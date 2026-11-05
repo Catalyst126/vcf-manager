@@ -16,6 +16,8 @@
     setManySelected,
     clearSelection,
     files,
+    countMissingUid,
+    addMissingUids,
   } from '../lib/file-state.js'
   import { settings } from '../lib/settings.js'
   import { serializeVCardFile } from '../lib/vcard-writer.js'
@@ -29,9 +31,41 @@
   let sortable
   let addTargetId = ''
   let batchEditOpen = false
+  let uidMenuOpen = false
+  let uidMessage = ''
+  let uidMenuBtn
+  let lastFileId = file.id
 
   function exportFile() {
     downloadTextFile(file.name, serializeVCardFile(file.contacts))
+  }
+
+  $: missingUidCount = countMissingUid(file)
+  $: if (file.id !== lastFileId) {
+    lastFileId = file.id
+    uidMenuOpen = false
+    uidMessage = ''
+  }
+
+  function clickOutside(node) {
+    function onDocMouseDown(e) {
+      if (uidMenuOpen && !node.contains(e.target)) uidMenuOpen = false
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return { destroy: () => document.removeEventListener('mousedown', onDocMouseDown) }
+  }
+
+  function onKeydown(e) {
+    if (e.key === 'Escape' && uidMenuOpen) {
+      uidMenuOpen = false
+      uidMenuBtn?.focus()
+    }
+  }
+
+  function doAddMissingUids() {
+    const fixed = addMissingUids(file.id)
+    uidMessage = `Added UID to ${fixed} contacts. Export the file to save the change.`
+    uidMenuOpen = false
   }
 
   $: needle = query.trim().toLowerCase()
@@ -112,6 +146,8 @@
   onDestroy(() => sortable?.destroy())
 </script>
 
+<svelte:window on:keydown={onKeydown} />
+
 <div class="panel">
   {#if showHeader}
     <div class="file-header">
@@ -128,6 +164,12 @@
     </div>
   {/if}
 
+  {#if missingUidCount > 0}
+    <div class="warnings">
+      <div class="warning">⚠ {missingUidCount} contacts have no UID. Nextcloud may refuse to import this file.</div>
+    </div>
+  {/if}
+
   <div class="panel-head">
     <input class="select-all" type="checkbox" checked={allVisibleSelected} on:change={toggleSelectAllVisible} aria-label="Select all visible contacts" />
     <input class="search" type="search" placeholder="Filter contacts…" bind:value={query} />
@@ -135,7 +177,36 @@
     <button class="export-btn" disabled={file.contacts.length === 0} on:click={exportFile}>
       Export (.vcf, 3.0)
     </button>
+
+    <div class="menu-wrap" use:clickOutside>
+      <button
+        bind:this={uidMenuBtn}
+        class="menu-btn"
+        class:active={uidMenuOpen}
+        on:click={() => (uidMenuOpen = !uidMenuOpen)}
+        disabled={missingUidCount === 0}
+        aria-label="File actions"
+        aria-haspopup="menu"
+        aria-expanded={uidMenuOpen}
+      >
+        ⋯
+      </button>
+
+      {#if uidMenuOpen}
+        <div class="menu" role="menu">
+          {#if missingUidCount > 0}
+            <button class="menu-item" role="menuitem" on:click={doAddMissingUids}>
+              Add missing UIDs ({missingUidCount})
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
   </div>
+
+  {#if uidMessage}
+    <div class="uid-message" role="status">{uidMessage}</div>
+  {/if}
 
   {#if sel.size > 0}
     <div class="batch-bar">
@@ -276,6 +347,69 @@
   .export-btn:disabled {
     color: var(--text-faint);
     cursor: not-allowed;
+  }
+
+  .menu-wrap {
+    position: relative;
+    flex-shrink: 0;
+  }
+
+  .menu-btn {
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 6px 9px;
+    font-size: 14px;
+    line-height: 1.1;
+  }
+
+  .menu-btn:hover:not(:disabled),
+  .menu-btn.active {
+    border-color: var(--accent);
+  }
+
+  .menu-btn:disabled {
+    color: var(--text-faint);
+    cursor: not-allowed;
+  }
+
+  .menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    min-width: 200px;
+    background: var(--panel-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
+    padding: 4px;
+    z-index: 20;
+  }
+
+  .menu-item {
+    display: block;
+    width: 100%;
+    text-align: left;
+    background: none;
+    border: none;
+    color: var(--text);
+    border-radius: 4px;
+    padding: 7px 9px;
+    font-size: 12.5px;
+  }
+
+  .menu-item:hover {
+    background: var(--panel-alt);
+  }
+
+  .uid-message {
+    padding: 8px 16px;
+    background: var(--accent-soft);
+    border-bottom: 1px solid var(--border);
+    color: var(--text);
+    font-size: 12.5px;
+    flex-shrink: 0;
   }
 
   .batch-bar {

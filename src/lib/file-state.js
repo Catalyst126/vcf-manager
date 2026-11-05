@@ -110,6 +110,43 @@ export function updateContact(fileId, contactId, updatedContact) {
   )
 }
 
+/** True when the contact already carries a UID line. UID is deliberately
+ * not a modeled field: like any other unmodeled property it lives in
+ * unknownLines, so import/export passes it through untouched. */
+function hasUid(contact) {
+  return (contact.unknownLines ?? []).some((line) => {
+    const lower = line.toLowerCase()
+    return lower.startsWith('uid:') || lower.startsWith('uid;')
+  })
+}
+
+/** Number of contacts in a file with no UID line. */
+export function countMissingUid(file) {
+  return file?.contacts?.filter((c) => !hasUid(c)).length ?? 0
+}
+
+/** Add a unique UID line to every contact in a file that has none, in one
+ * atomic update. Contacts that already have a UID are left untouched; this
+ * does not set the "edited" flag or rewrite the original raw snapshot.
+ * Returns the number of contacts fixed. */
+export function addMissingUids(fileId) {
+  let fixed = 0
+  files.update((current) =>
+    current.map((f) => {
+      if (f.id !== fileId) return f
+      return {
+        ...f,
+        contacts: f.contacts.map((c) => {
+          if (hasUid(c)) return c
+          fixed++
+          return { ...c, unknownLines: [...(c.unknownLines ?? []), `UID:${crypto.randomUUID()}`] }
+        }),
+      }
+    })
+  )
+  return fixed
+}
+
 /** Deep-clone a contact, giving it a fresh top-level id so it's independent
  * of the original once it lives in another file (sub-field ids like
  * tel-xxx don't need to change — they only need to be unique within one

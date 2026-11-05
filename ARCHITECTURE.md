@@ -155,7 +155,13 @@ always go through one of these functions:
 `loadFiles` · `createNewFile` · `closeFile` · `setActiveFile` ·
 `updateContact` · `batchCopyToFile` · `batchMoveToFile` · `batchRemove` ·
 `batchSetField` · `toggleSelect` · `setManySelected` · `clearSelection` ·
-`requestDrop` / `resolveDrop`
+`countMissingUid` / `addMissingUids` · `requestDrop` / `resolveDrop`
+
+`countMissingUid` is read-only. `addMissingUids` follows the same one-atomic-
+update rule as the mutations above, but only rewrites contacts that lack a
+UID: UID is intentionally **not** a modeled field, so presence is derived
+from `unknownLines` and a repair appends a generated `UID:` line there
+without touching `edited` or `raw`.
 
 Every one of them does one atomic `files.update(...)` (or `selection.update`)
 producing new array/object references, which is what makes Svelte's

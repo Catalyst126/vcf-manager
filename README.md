@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.7.1
+# Local vCard Manager — v0.8.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -15,11 +15,19 @@ For iterative development, `npm.cmd run dev` still starts the Vite dev server. R
 
 Don't double-click `dist/index.html` directly: the app is loaded as ES modules and browsers block those over `file://`. No network access is required at all — open the page, then disconnect from the internet or check DevTools → Network; every request is local and nothing goes out.
 
-A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away.
+A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away. `examples/no-uid.vcf` is a three-card file with no `UID` lines, useful for trying the v0.8.0 repair flow.
 
 See **ARCHITECTURE.md** for the internal contact data model, module map, and
 an honest list of where this build deviates from the original spec and why
 — read that before making changes, especially to `src/lib/`.
+
+## What v0.8.0 does
+
+- Detects contacts with no `UID` line and shows a warning banner: Nextcloud may refuse to import the file, which is a real problem with `UID`-less exports such as those from Fossify Contacts.
+- Adds a ⋯ file-actions menu to each panel. **Add missing UIDs (N)** appends a unique `UID:` line to every card that lacks one, in one atomic update.
+- Cards that already have a UID are left completely untouched. Repaired cards are not marked **edited**, and their original-source snapshot is not rewritten.
+- Export already re-emits `unknownLines` verbatim, so the added `UID:` lines are included in the exported `.vcf, 3.0` file. No existing behavior or UI changed.
+- `examples/no-uid.vcf` is a three-card fixture with no UIDs; `examples/sample.vcf` gains one card that already has a UID.
 
 ## What v0.7.1 does
 
@@ -84,7 +92,7 @@ src/
   lib/
     vcard-parser.js   # raw-line + cozy-vcard hybrid parser -> internal contact model
     vcard-writer.js    # internal contact model -> vCard 3.0 text (escaping, folding)
-    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, edits
+    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, edits, missing-UID repair
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
     id.js              # shared id generator
@@ -92,7 +100,7 @@ src/
     Toolbar.svelte      # open/new-file controls, file chips, layout toggle, settings gear
     Settings.svelte     # drag-action popover
     DropConfirm.svelte  # "ask each time" confirmation dialog (single or bulk)
-    FilePanel.svelte    # per-file list + filter; selection bar; export button; SortableJS drop target/source
+    FilePanel.svelte    # per-file list + filter; selection bar; export button; file-actions menu; SortableJS drop target/source
     ContactRow.svelte   # one contact row; checkbox, drag handle, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
     BatchEditModal.svelte # set one field across every selected contact
@@ -101,5 +109,6 @@ src/
 scripts/
   verify-core-logic.mjs # regression check — `npm run verify`
 examples/
-  sample.vcf           # mixed-version test fixture
+  sample.vcf           # mixed-version test fixture (includes one card with a UID)
+  no-uid.vcf           # three cards with no UID lines
 ```

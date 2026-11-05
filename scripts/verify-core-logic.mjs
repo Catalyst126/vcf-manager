@@ -66,6 +66,8 @@ const {
   requestDrop,
   resolveDrop,
   pendingDrop,
+  countMissingUid,
+  addMissingUids,
 } = await import('../src/lib/file-state.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
 
@@ -138,6 +140,58 @@ console.log('\n== file-state: load / edit ==')
   const alice2 = get(files).find((f) => f.id === fa.id).contacts[0]
   check('edit applies the changed field', alice2.org === 'New Org')
   check('edit preserves an untouched custom field', alice2.custom[0]?.value === 'me')
+}
+
+console.log('\n== file-state: missing UID detection + repair ==')
+{
+  const noUid = new FakeFile('no-uid.vcf', [vcard('Uno'), vcard('Dos'), vcard('Tres')].join(''))
+  await loadFiles([noUid])
+  const fn = get(files).find((f) => f.name === 'no-uid.vcf')
+  const rawBefore = fn.contacts.map((c) => c.raw)
+
+  check('countMissingUid counts every card without a UID', countMissingUid(fn) === 3)
+  const fixed = addMissingUids(fn.id)
+  const fnAfter = get(files).find((f) => f.id === fn.id)
+  check('addMissingUids returns the number fixed', fixed === 3)
+  check('all cards now have a UID', countMissingUid(fnAfter) === 0)
+  check('repair does not set the edited flag', fnAfter.contacts.every((c) => c.edited === undefined))
+  check('repair leaves the raw snapshot unchanged', fnAfter.contacts.every((c, i) => c.raw === rawBefore[i]))
+
+  const uidLines = fnAfter.contacts.map((c) => c.unknownLines.find((l) => /^uid:/i.test(l)))
+  check('generated UIDs are unique', uidLines.every(Boolean) && new Set(uidLines).size === 3)
+
+  const exported = serializeVCardFile(fnAfter.contacts)
+  const reparsed = parseVCardFile(exported).contacts
+  check('exported text has a UID on every card', reparsed.every((c) => c.unknownLines.some((l) => /^uid[:;]/i.test(l))))
+  check('every generated UID survives the export', uidLines.every((u) => exported.includes(u)))
+
+  const mixed = new FakeFile(
+    'mixed-uid.vcf',
+    [vcard('Missing One'), vcard('Kept', 'UID:keep-this-uid\n'), vcard('Missing Two')].join('')
+  )
+  const lower = new FakeFile('lowercase-uid.vcf', vcard('Lower', 'uid:lower-case-uid\n'))
+  const param = new FakeFile('param-uid.vcf', vcard('Param', 'UID;VALUE=TEXT:param-uid\n'))
+  await loadFiles([mixed, lower, param])
+
+  const fm = get(files).find((f) => f.name === 'mixed-uid.vcf')
+  const fl = get(files).find((f) => f.name === 'lowercase-uid.vcf')
+  const fp = get(files).find((f) => f.name === 'param-uid.vcf')
+  const keptBefore = fm.contacts.find((c) => c.fn === 'Kept')
+
+  check('a card with an existing UID is not counted as missing', countMissingUid(fm) === 2)
+  check('lowercase uid: counts as present', countMissingUid(fl) === 0)
+  check('UID; with parameters counts as present', countMissingUid(fp) === 0)
+
+  const mixedFixed = addMissingUids(fm.id)
+  const fmAfter = get(files).find((f) => f.id === fm.id)
+  const keptAfter = fmAfter.contacts.find((c) => c.fn === 'Kept')
+  check('addMissingUids fixes only the cards that lack a UID', mixedFixed === 2 && countMissingUid(fmAfter) === 0)
+  check(
+    'a card with an existing UID is left untouched',
+    keptAfter === keptBefore && keptAfter.unknownLines === keptBefore.unknownLines
+  )
+  check('existing UID value is unchanged', keptAfter.unknownLines.includes('UID:keep-this-uid'))
+  check('addMissingUids is a no-op when every card has a UID', addMissingUids(fl.id) === 0)
 }
 
 console.log('\n== file-state: copy / move / batch / selection ==')

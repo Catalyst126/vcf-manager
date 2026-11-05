@@ -36,3 +36,9 @@ NOTE:This note is split
  across multiple lines
  via RFC folding.
 END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Carla With UID
+N:With UID;Carla;;;
+UID:existing-uid-carla-0001
+END:VCARD
