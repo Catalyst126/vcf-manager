@@ -1,9 +1,13 @@
 <script>
   import { files, activeFileId, layoutMode, loadFiles, closeFile, setActiveFile, createNewFile, MAX_RECOMMENDED_FILES } from '../lib/file-state.js'
   import Settings from './Settings.svelte'
+  import CompareModal from './CompareModal.svelte'
 
   let fileInput
   let settingsOpen = false
+  let compareOpen = false
+
+  $: if ($files.length < 2 && compareOpen) compareOpen = false
 
   async function onPick(e) {
     if (e.target.files?.length) {
@@ -52,6 +56,10 @@
     </div>
   {/if}
 
+  {#if $files.length > 1}
+    <button class="compare-btn" on:click={() => (compareOpen = true)}>Compare</button>
+  {/if}
+
   {#if $files.length > MAX_RECOMMENDED_FILES}
     <span class="many-files-hint" title="Nothing breaks past this — it just isn't the tuned case">
       {$files.length} files open
@@ -83,6 +91,10 @@
       <Settings onClose={() => (settingsOpen = false)} />
     {/if}
   </div>
+
+  {#if compareOpen}
+    <CompareModal onClose={() => (compareOpen = false)} />
+  {/if}
 </div>
 
 <style>
@@ -196,6 +208,20 @@
     font-size: 11px;
     color: var(--text-faint);
     font-family: var(--font-mono);
+  }
+
+  .compare-btn {
+    flex-shrink: 0;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    color: var(--text);
+    font-weight: 600;
+    padding: 8px 14px;
+    border-radius: var(--radius);
+  }
+
+  .compare-btn:hover {
+    border-color: var(--accent);
   }
 
   .new-btn {

@@ -1,0 +1,196 @@
+// compare.js
+// Pure comparison logic: no stores, no DOM. Two jobs:
+//   1. compareForCleanup: which contacts in a target file also appear in one
+//      or more reference files (used to create a cleaned copy).
+//   2. compareTwoFiles + diffContacts: general contact-level comparison.
+
+import { buildContactIndex, findMatch, getUid, normalizeEmail, normalizePhone, normalizeText } from './contact-identity.js'
+
+export const MATCH_REASON_LABELS = {
+  uid: 'Same UID',
+  email: 'Same email',
+  'phone-name': 'Same name and phone',
+  name: 'Same name only',
+}
+
+/**
+ * Compare a target file against any number of reference files.
+ *
+ * Every target contact is checked against every reference file. A contact is
+ * removed when it has a strong match in at least one reference file, or when
+ * includeWeak is true and it has only name-only matches.
+ */
+export function compareForCleanup(targetFile, referenceFiles, options = {}) {
+  const includeWeak = Boolean(options.includeWeak)
+  const refs = referenceFiles.map((file) => ({
+    file,
+    index: buildContactIndex(file.contacts),
+  }))
+
+  const matchesByContactId = new Map()
+  const referenceCounts = new Map(refs.map(({ file }) => [file.id, 0]))
+  const strongRemove = []
+  const weakOnly = []
+
+  for (const contact of targetFile.contacts) {
+    const matches = []
+    for (const { file, index } of refs) {
+      const match = findMatch(contact, index)
+      if (!match) continue
+      matches.push({
+        fileId: file.id,
+        fileName: file.name,
+        contactId: match.contact.id,
+        reason: match.reason,
+        strength: match.strength,
+        detail: match.detail,
+      })
+      referenceCounts.set(file.id, referenceCounts.get(file.id) + 1)
+    }
+
+    matchesByContactId.set(contact.id, matches)
+    if (matches.some((m) => m.strength === 'strong')) strongRemove.push(contact)
+    else if (matches.length > 0) weakOnly.push(contact)
+  }
+
+  const removed = includeWeak ? new Set([...strongRemove, ...weakOnly]) : new Set(strongRemove)
+  const keep = targetFile.contacts.filter((c) => !removed.has(c))
+  const remove = targetFile.contacts.filter((c) => removed.has(c))
+
+  return {
+    keep,
+    remove,
+    strongRemoveCount: strongRemove.length,
+    weakRemoveCount: weakOnly.length,
+    matchesByContactId,
+    referenceCounts,
+  }
+}
+
+/** Pair every contact in A with its best match in B. */
+export function compareTwoFiles(fileA, fileB) {
+  const index = buildContactIndex(fileB.contacts)
+  const matchedA = new Set()
+  const matchedB = new Set()
+  const pairs = []
+
+  for (const a of fileA.contacts) {
+    const match = findMatch(a, index)
+    if (!match) continue
+    matchedA.add(a)
+    matchedB.add(match.contact)
+    pairs.push({
+      a,
+      b: match.contact,
+      reason: match.reason,
+      strength: match.strength,
+      detail: match.detail,
+    })
+  }
+
+  return {
+    pairs,
+    onlyA: fileA.contacts.filter((c) => !matchedA.has(c)),
+    onlyB: fileB.contacts.filter((c) => !matchedB.has(c)),
+  }
+}
+
+function clean(value) {
+  return normalizeText(value)
+}
+
+function textRow(label, a, b) {
+  const left = String(a ?? '')
+  const right = String(b ?? '')
+  return { label, a: left, b: right, same: clean(left) === clean(right) }
+}
+
+function taggedKey(item, normalizeValue) {
+  return `${clean(item?.type).toLowerCase()}|${normalizeValue(item?.value)}`
+}
+
+function taggedText(item) {
+  const type = clean(item?.type)
+  const value = String(item?.value ?? '')
+  return type ? `${type} · ${value}` : value
+}
+
+function setRow(label, aItems, bItems, keyOf, textOf = taggedText) {
+  const left = (aItems ?? []).map(textOf).join('\n')
+  const right = (bItems ?? []).map(textOf).join('\n')
+  const leftKeys = [...new Set((aItems ?? []).map(keyOf))].sort()
+  const rightKeys = [...new Set((bItems ?? []).map(keyOf))].sort()
+  return {
+    label,
+    a: left,
+    b: right,
+    same: JSON.stringify(leftKeys) === JSON.stringify(rightKeys),
+  }
+}
+
+function namePartsLine(n) {
+  if (!n) return ''
+  return [n.family, n.given, n.additional, n.prefix, n.suffix].map((p) => clean(p)).join('; ')
+}
+
+function addressKey(adr) {
+  return [
+    clean(adr?.type).toLowerCase(),
+    clean(adr?.poBox),
+    clean(adr?.ext),
+    clean(adr?.street),
+    clean(adr?.city),
+    clean(adr?.region),
+    clean(adr?.postalCode),
+    clean(adr?.country),
+  ].join('|')
+}
+
+function addressText(adr) {
+  const parts = [adr?.poBox, adr?.ext, adr?.street, adr?.city, adr?.region, adr?.postalCode, adr?.country]
+    .map((p) => clean(p))
+    .filter(Boolean)
+  const value = parts.join(', ')
+  return adr?.type ? `${clean(adr.type)} · ${value}` : value
+}
+
+function customKey(item) {
+  return `${clean(item?.key).toUpperCase()}|${clean(item?.value)}`
+}
+
+function customText(item) {
+  return `${clean(item?.key)}: ${String(item?.value ?? '')}`
+}
+
+/**
+ * Field-by-field rows for two contacts. Either side may be null, which
+ * renders that column as missing (used for contacts only in one file).
+ */
+export function diffContacts(a, b) {
+  const left = a ?? {}
+  const right = b ?? {}
+
+  const leftOther = (left.unknownLines ?? []).filter((l) => !/^uid[:;]/i.test(l)).map(clean).sort()
+  const rightOther = (right.unknownLines ?? []).filter((l) => !/^uid[:;]/i.test(l)).map(clean).sort()
+
+  return [
+    textRow('Full name', left.fn, right.fn),
+    textRow('Name parts', namePartsLine(left.n), namePartsLine(right.n)),
+    textRow('Organization', left.org, right.org),
+    textRow('Title', left.title, right.title),
+    textRow('Nickname', left.nickname, right.nickname),
+    textRow('Note', left.note, right.note),
+    setRow('Phone', left.tel, right.tel, (t) => taggedKey(t, normalizePhone)),
+    setRow('Email', left.email, right.email, (e) => taggedKey(e, normalizeEmail)),
+    setRow('Address', left.adr, right.adr, addressKey, addressText),
+    setRow('URL', left.url, right.url, (u) => taggedKey(u, clean)),
+    setRow('Custom fields', left.custom, right.custom, customKey, customText),
+    textRow('UID', getUid(left), getUid(right)),
+    {
+      label: 'Other properties',
+      a: leftOther.join('\n'),
+      b: rightOther.join('\n'),
+      same: JSON.stringify(leftOther) === JSON.stringify(rightOther),
+    },
+  ]
+}

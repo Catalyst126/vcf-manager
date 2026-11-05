@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.8.0
+# Local vCard Manager — v0.9.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -15,11 +15,20 @@ For iterative development, `npm.cmd run dev` still starts the Vite dev server. R
 
 Don't double-click `dist/index.html` directly: the app is loaded as ES modules and browsers block those over `file://`. No network access is required at all — open the page, then disconnect from the internet or check DevTools → Network; every request is local and nothing goes out.
 
-A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away. `examples/no-uid.vcf` is a three-card file with no `UID` lines, useful for trying the v0.8.0 repair flow.
+A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away. `examples/no-uid.vcf` is a three-card file with no `UID` lines, useful for trying the v0.8.0 repair flow. `examples/compare-alpha.vcf`, `compare-beta.vcf`, and `compare-gamma.vcf` are a ready-made trio for the compare feature.
 
 See **ARCHITECTURE.md** for the internal contact data model, module map, and
 an honest list of where this build deviates from the original spec and why
 — read that before making changes, especially to `src/lib/`.
+
+## What v0.9.0 does
+
+- **Compare** button in the toolbar (shown when 2+ files are open) opens a plain-language **Clean up a file** dialog.
+- Pick the file to clean (for example Alpha), then tick the files whose contacts should be removed (for example Beta). Every contact that also appears in a ticked file is removed from the result; Gamma contacts stay because Gamma is not ticked.
+- This reproduces the Alpha/Beta/Gamma workflow: `Alpha − Beta` keeps Alpha's originals **and** the Gamma contacts already inside Alpha, without touching the original Alpha file.
+- Matching is conservative: same UID, same email, or same name **and** phone. A matching name alone is shown as a separate, opt-in option, because it is less certain. Different UIDs never match, even if an email is shared.
+- The result is a new open file such as `Alpha (cleaned).vcf` with fresh contact ids, ready to export. The dialog shows how many contacts will be kept/removed and lists the removals with the reason for each.
+- `examples/compare-alpha.vcf`, `compare-beta.vcf`, and `compare-gamma.vcf` demonstrate the full workflow.
 
 ## What v0.8.0 does
 
@@ -92,7 +101,9 @@ src/
   lib/
     vcard-parser.js   # raw-line + cozy-vcard hybrid parser -> internal contact model
     vcard-writer.js    # internal contact model -> vCard 3.0 text (escaping, folding)
-    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, edits, missing-UID repair
+    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, edits, missing-UID repair, file creation
+    contact-identity.js # shared "same contact" rules: UID/email/phone/name normalization and matching
+    compare.js          # pure file-cleanup and contact-comparison logic
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
     id.js              # shared id generator
@@ -104,6 +115,7 @@ src/
     ContactRow.svelte   # one contact row; checkbox, drag handle, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
     BatchEditModal.svelte # set one field across every selected contact
+    CompareModal.svelte # "Clean up a file" comparison dialog
   routes/
     index.svelte      # main layout
 scripts/
@@ -111,4 +123,7 @@ scripts/
 examples/
   sample.vcf           # mixed-version test fixture (includes one card with a UID)
   no-uid.vcf           # three cards with no UID lines
+  compare-alpha.vcf    # target file: originals + Beta copies + Gamma copies
+  compare-beta.vcf     # two contacts also present in compare-alpha.vcf
+  compare-gamma.vcf    # two contacts also present in compare-alpha.vcf
 ```

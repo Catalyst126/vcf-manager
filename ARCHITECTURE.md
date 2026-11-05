@@ -87,8 +87,17 @@ src/
     vcard-writer.js   Internal contact model -> vCard 3.0 text. See "Writer" below.
     file-state.js     The single source of truth: open files, active file,
                        layout mode, selection, and every mutation (copy,
-                       move, batch ops, edit, create, close). No DOM
-                       dependency — everything here is Node-testable.
+                       move, batch ops, edit, create, close, cleaned-file
+                       creation). No DOM dependency — everything here is
+                       Node-testable.
+    contact-identity.js  Pure "is this the same person?" rules: UID extraction,
+                       email/phone/name normalization, matchContacts(),
+                       buildContactIndex(), findMatch(). Shared by compare and
+                       by file-state's missing-UID checks, so there is only one
+                       definition of a match in the app.
+    compare.js        Pure comparison logic: compareForCleanup() for the
+                       cleanup workflow, and compareTwoFiles()/diffContacts()
+                       for contact-level comparison. No store access.
     settings.js       localStorage-backed settings (currently just dragAction).
     download.js       The one DOM-touching helper split out of file-state.js:
                        triggers a browser file-save via a throwaway <a download>.
@@ -98,6 +107,8 @@ src/
     Settings.svelte     Drag-action popover.
     DropConfirm.svelte  "Ask each time" confirmation modal (handles 1 or N contacts).
     BatchEditModal.svelte  Set one field across every selected contact.
+    CompareModal.svelte "Clean up a file" dialog: pick a target + reference
+                        files, preview keep/remove counts, create a cleaned copy.
     FilePanel.svelte    Per-file list: filter, selection bar, export button,
                          and the SortableJS instance (drag source + drop target).
     ContactRow.svelte   One contact: checkbox, drag handle, expand/collapse,
@@ -152,10 +163,57 @@ keeps whatever parameter syntax it arrived with — see deviation #3 below.
 them. Components never mutate a file's `contacts` array directly — they
 always go through one of these functions:
 
-`loadFiles` · `createNewFile` · `closeFile` · `setActiveFile` ·
-`updateContact` · `batchCopyToFile` · `batchMoveToFile` · `batchRemove` ·
-`batchSetField` · `toggleSelect` · `setManySelected` · `clearSelection` ·
-`countMissingUid` / `addMissingUids` · `requestDrop` / `resolveDrop`
+`loadFiles` · `createNewFile` · `createFileFromContacts` · `closeFile` ·
+`setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
+`batchRemove` · `batchSetField` · `toggleSelect` · `setManySelected` ·
+`clearSelection` · `countMissingUid` / `addMissingUids` · `requestDrop` /
+`resolveDrop`
+
+`createFileFromContacts(name, contacts)` is how the compare feature turns a
+kept-contact list into a real open file. It deep-clones every contact with a
+fresh `id`, picks a collision-free file name (`X (cleaned).vcf`, then
+`X (cleaned) 2.vcf`, ...), appends the file, and makes it active. The source
+file is never touched.
+
+## Contact matching (`contact-identity.js`)
+
+Accuracy is the whole point of the compare feature, so matching is
+deterministic and deliberately conservative. `matchContacts(a, b)` returns
+`null` or `{ reason, strength, detail }`, in this priority order:
+
+| # | Match when | Reason | Strength |
+|---|---|---|---|
+| 1 | Both have a UID and the UIDs are equal (trimmed, case-insensitive) | `uid` | strong |
+| 2 | Any normalized email is equal | `email` | strong |
+| 3 | Any normalized phone is equal **and** names match | `phone-name` | strong |
+| 4 | Names match, with no conflicting email/phone on both sides | `name` | weak |
+
+Rules that prevent false matches:
+
+- Both UIDs present and different → never a match, even with a shared email.
+- Both sides have emails and none are equal → not a name-only match.
+- Both sides have phones and none are equal → not a name-only match.
+- A shared phone with different names → no match (shared household number).
+- Same name with different non-empty emails → no match.
+
+Normalization: emails are trimmed/lowercased with `mailto:` stripped; phones
+keep digits only (leading `00` treated as an international prefix) and match
+exactly or on the last 10 digits; names are NFKC, lowercased, whitespace-
+collapsed, punctuation-stripped, and compared both given-first and
+family-first from `FN` and the structured `N` parts.
+
+`buildContactIndex` + `findMatch` index UIDs, emails, phone tails, and names
+once so comparing large files stays linear-ish rather than O(n²) with a full
+`matchContacts` call per pair.
+
+Weak (name-only) matches are always reported but are **opt-in** for removal;
+the cleanup dialog leaves them out unless the user ticks the box.
+
+`compareForCleanup(targetFile, referenceFiles, { includeWeak })` is
+`target − references`: a target contact is removed when it has a strong match
+in any selected reference file. Selecting only Beta therefore keeps Gamma
+copies that are already inside Alpha, which is exactly the Alpha/Beta/Gamma
+workflow.
 
 `countMissingUid` is read-only. `addMissingUids` follows the same one-atomic-
 update rule as the mutations above, but only rewrites contacts that lack a
@@ -270,6 +328,7 @@ Built incrementally, each version adding one thing on top of a working
 previous version — v0.1.0 file loading, v0.2.0 multi-panel layouts, v0.3.0
 drag-and-drop (copy only), v0.4.0 settings (copy/move/ask), v0.5.0 inline
 editing, v0.6.0 selection + batch ops, v0.7.0 new-file creation + the
-writer/export. There was no dedicated "fix bugs" version — bugs found while
-building a later version (e.g. the escaping bug the writer's own round-trip
-test caught) were fixed in place rather than deferred.
+writer/export, v0.8.0 missing-UID detection + repair, v0.9.0 file cleanup
+comparison (Alpha/Beta/Gamma). There was no dedicated "fix bugs" version —
+bugs found while building a later version (e.g. the escaping bug the writer's
+own round-trip test caught) were fixed in place rather than deferred.

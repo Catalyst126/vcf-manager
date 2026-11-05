@@ -6,6 +6,7 @@
 import { writable, derived, get } from 'svelte/store'
 import { parseVCardFile } from './vcard-parser.js'
 import { newId } from './id.js'
+import { hasUid } from './contact-identity.js'
 
 export const MAX_RECOMMENDED_FILES = 5
 
@@ -110,16 +111,6 @@ export function updateContact(fileId, contactId, updatedContact) {
   )
 }
 
-/** True when the contact already carries a UID line. UID is deliberately
- * not a modeled field: like any other unmodeled property it lives in
- * unknownLines, so import/export passes it through untouched. */
-function hasUid(contact) {
-  return (contact.unknownLines ?? []).some((line) => {
-    const lower = line.toLowerCase()
-    return lower.startsWith('uid:') || lower.startsWith('uid;')
-  })
-}
-
 /** Number of contacts in a file with no UID line. */
 export function countMissingUid(file) {
   return file?.contacts?.filter((c) => !hasUid(c)).length ?? 0
@@ -155,6 +146,36 @@ function cloneContact(contact) {
   const copy = JSON.parse(JSON.stringify(contact))
   copy.id = newId('c')
   return copy
+}
+
+function uniqueFileName(name) {
+  const existing = new Set(get(files).map((f) => f.name))
+  if (!existing.has(name)) return name
+  const base = name.replace(/\.vcf$/i, '')
+  let n = 2
+  let candidate = `${base} ${n}.vcf`
+  while (existing.has(candidate)) {
+    n++
+    candidate = `${base} ${n}.vcf`
+  }
+  return candidate
+}
+
+/** Create a new open file from a list of contacts, cloning each one so the
+ * new file is independent of the source (fresh contact ids). Used by the
+ * compare feature to produce a cleaned copy without touching the original. */
+export function createFileFromContacts(name, contacts) {
+  const file = {
+    id: `f-${nextFileId++}`,
+    name: uniqueFileName(name || 'untitled.vcf'),
+    size: 0,
+    contacts: contacts.map(cloneContact),
+    warnings: [],
+    versionsSeen: [...new Set(contacts.map((c) => c.sourceVersion).filter((v) => v && v !== 'unknown'))],
+  }
+  files.update((current) => [...current, file])
+  setActiveFile(file.id)
+  return file
 }
 
 /**

@@ -1,0 +1,12 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Gina From Gamma
+N:From Gamma;Gina;;;
+UID:existing-uid-gina-0001
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Gil From Gamma
+N:From Gamma;Gil;;;
+EMAIL;TYPE=HOME:gil.gamma@example.com
+END:VCARD

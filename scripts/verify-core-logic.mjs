@@ -68,8 +68,11 @@ const {
   pendingDrop,
   countMissingUid,
   addMissingUids,
+  createFileFromContacts,
 } = await import('../src/lib/file-state.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
+const { matchContacts } = await import('../src/lib/contact-identity.js')
+const { compareForCleanup, compareTwoFiles } = await import('../src/lib/compare.js')
 
 console.log('\n== parser + writer ==')
 {
@@ -192,6 +195,110 @@ console.log('\n== file-state: missing UID detection + repair ==')
   )
   check('existing UID value is unchanged', keptAfter.unknownLines.includes('UID:keep-this-uid'))
   check('addMissingUids is a no-op when every card has a UID', addMissingUids(fl.id) === 0)
+}
+
+console.log('\n== compare: contact matching ==')
+{
+  const contact = (fn, extra = '') => parseVCardFile(vcard(fn, extra)).contacts[0]
+
+  const uidA = contact('UID A', 'UID:AbC-123\n')
+  const uidB = contact('UID B', 'UID:abc-123\n')
+  check('same UID matches case-insensitively', matchContacts(uidA, uidB)?.reason === 'uid')
+
+  const diffUidA = contact('Same Email', 'UID:one\nEMAIL:same@example.com\n')
+  const diffUidB = contact('Same Email', 'UID:two\nEMAIL:same@example.com\n')
+  check('different UIDs never match, even with a shared email', matchContacts(diffUidA, diffUidB) === null)
+
+  const emailA = contact('Email A', 'EMAIL:Same@Example.com\n')
+  const emailB = contact('Email B', 'EMAIL:mailto:same@example.com\n')
+  check('email match is case-insensitive and ignores mailto:', matchContacts(emailA, emailB)?.reason === 'email')
+
+  const phoneA = contact('Phone Name', 'TEL;TYPE=CELL:+1 (555) 020-2020\n')
+  const phoneB = contact('Phone Name', 'TEL:15550202020\n')
+  check('phone match requires the name and ignores formatting', matchContacts(phoneA, phoneB)?.reason === 'phone-name')
+
+  const phoneC = contact('Different Name', 'TEL:+1 (555) 020-2020\n')
+  check('a shared phone with a different name does not match', matchContacts(phoneA, phoneC) === null)
+
+  const nameA = contact('Same Name', 'EMAIL:one@example.com\n')
+  const nameB = contact('Same Name', 'EMAIL:two@example.com\n')
+  check('same name with different emails does not match', matchContacts(nameA, nameB) === null)
+
+  const weakA = contact('Weak Name')
+  const weakB = contact('Weak Name')
+  const weak = matchContacts(weakA, weakB)
+  check('same name with no identifiers is a weak match', weak?.reason === 'name' && weak?.strength === 'weak')
+}
+
+console.log('\n== compare: clean up Alpha vs Beta vs Gamma ==')
+{
+  const alpha = new FakeFile(
+    'compare-alpha.vcf',
+    [
+      vcard('Alice Original', 'EMAIL:alice@example.com\n'),
+      vcard('Dan Original', 'TEL:+1 555 0101\n'),
+      vcard('Bob Beta', 'EMAIL:bob@example.com\n'),
+      vcard('Bea Beta', 'TEL:+1 555 0202\n'),
+      vcard('Gina Gamma', 'UID:gina-1\n'),
+      vcard('Gil Gamma', 'EMAIL:gil@example.com\n'),
+    ].join('')
+  )
+  const beta = new FakeFile(
+    'compare-beta.vcf',
+    [vcard('Bob Beta', 'EMAIL:BOB@example.com\n'), vcard('Bea Beta', 'TEL:1 555 0202\n')].join('')
+  )
+  const gamma = new FakeFile(
+    'compare-gamma.vcf',
+    [vcard('Gina Gamma', 'UID:GINA-1\n'), vcard('Gil Gamma', 'EMAIL:gil@example.com\n')].join('')
+  )
+  await loadFiles([alpha, beta, gamma])
+
+  const fa = get(files).find((f) => f.name === 'compare-alpha.vcf')
+  const fb = get(files).find((f) => f.name === 'compare-beta.vcf')
+  const fg = get(files).find((f) => f.name === 'compare-gamma.vcf')
+
+  const byBeta = compareForCleanup(fa, [fb])
+  check(
+    'removing Beta keeps the originals and the Gamma copies',
+    byBeta.keep.map((c) => c.fn).sort().join('|') === 'Alice Original|Dan Original|Gil Gamma|Gina Gamma'
+  )
+  check('removing Beta removes exactly the two Beta copies', byBeta.remove.map((c) => c.fn).sort().join('|') === 'Bea Beta|Bob Beta')
+  check('each reference file reports its match count', byBeta.referenceCounts.get(fb.id) === 2)
+  check(
+    'removal reasons are accurate',
+    byBeta.remove.map((c) => byBeta.matchesByContactId.get(c.id)[0].reason).sort().join(',') === 'email,phone-name'
+  )
+
+  const byBoth = compareForCleanup(fa, [fb, fg])
+  check('removing Beta and Gamma keeps only the originals', byBoth.keep.map((c) => c.fn).sort().join('|') === 'Alice Original|Dan Original')
+  check('removing Beta and Gamma removes four copies', byBoth.remove.length === 4)
+
+  const weakAlpha = new FakeFile('compare-weak-alpha.vcf', vcard('Sam Same'))
+  const weakBeta = new FakeFile('compare-weak-beta.vcf', vcard('Sam Same'))
+  await loadFiles([weakAlpha, weakBeta])
+  const fwa = get(files).find((f) => f.name === 'compare-weak-alpha.vcf')
+  const fwb = get(files).find((f) => f.name === 'compare-weak-beta.vcf')
+  const weakByDefault = compareForCleanup(fwa, [fwb])
+  check('name-only matches are not removed by default', weakByDefault.remove.length === 0 && weakByDefault.weakRemoveCount === 1)
+  const weakIncluded = compareForCleanup(fwa, [fwb], { includeWeak: true })
+  check('name-only matches can be opted in', weakIncluded.remove.length === 1)
+
+  const alphaBefore = get(files).find((f) => f.id === fa.id).contacts.length
+  const cleaned = createFileFromContacts('compare-alpha (cleaned).vcf', byBeta.keep)
+  check('cleaned file has the kept contacts', cleaned.contacts.length === 4)
+  check(
+    'cleaned file contacts get fresh ids',
+    cleaned.contacts.every((c) => !fa.contacts.some((original) => original.id === c.id))
+  )
+  check('cleaned file keeps the requested name', cleaned.name === 'compare-alpha (cleaned).vcf')
+  check('original Alpha is unchanged', get(files).find((f) => f.id === fa.id).contacts.length === alphaBefore)
+  const cleaned2 = createFileFromContacts('compare-alpha (cleaned).vcf', byBeta.keep)
+  check('cleaned file names avoid collisions', cleaned2.name === 'compare-alpha (cleaned) 2.vcf')
+
+  const twoFiles = compareTwoFiles(fa, fb)
+  check('compareTwoFiles pairs the two Beta contacts', twoFiles.pairs.length === 2)
+  check('compareTwoFiles reports four Alpha-only contacts', twoFiles.onlyA.length === 4)
+  check('compareTwoFiles reports no Beta-only contacts', twoFiles.onlyB.length === 0)
 }
 
 console.log('\n== file-state: copy / move / batch / selection ==')
