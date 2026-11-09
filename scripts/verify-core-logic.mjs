@@ -69,10 +69,12 @@ const {
   countMissingUid,
   addMissingUids,
   createFileFromContacts,
+  setGroupsForSelected,
 } = await import('../src/lib/file-state.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
 const { matchContacts } = await import('../src/lib/contact-identity.js')
 const { compareForCleanup, compareTwoFiles, diffContacts } = await import('../src/lib/compare.js')
+const { getCategories, setCategories } = await import('../src/lib/categories.js')
 
 console.log('\n== parser + writer ==')
 {
@@ -459,6 +461,151 @@ console.log('\n== file-state: copy / move / batch / selection ==')
   closeFile(fg.id)
   check('closeFile removes the file', !get(files).some((f) => f.id === fg.id))
   check('closeFile drops that file\'s selection entry', !get(selection).has(fg.id))
+}
+
+console.log('\n== groups: CATEGORIES helpers ==')
+{
+  const contactWith = (extra) => parseVCardFile(vcard('Groups', extra)).contacts[0]
+
+  const basic = contactWith('CATEGORIES:myContacts,Family\n')
+  check('parses comma-separated CATEGORIES', getCategories(basic).join('|') === 'myContacts|Family')
+
+  const prefixed = contactWith('item1.CATEGORIES:Work\n')
+  check('parses a property-group-prefixed CATEGORIES line', getCategories(prefixed).join('|') === 'Work')
+
+  const withParams = contactWith('CATEGORIES;TYPE=foo:Work,Home\n')
+  check('parses CATEGORIES with parameters', getCategories(withParams).join('|') === 'Work|Home')
+
+  const lower = contactWith('categories:Work\n')
+  check('matches the CATEGORIES property name case-insensitively', getCategories(lower).join('|') === 'Work')
+
+  const escaped = contactWith('CATEGORIES:Family\\, Friends,Work\n')
+  check('unescapes a literal comma in a group name', getCategories(escaped).join('|') === 'Family, Friends|Work')
+
+  const duplicate = contactWith('CATEGORIES:Family,family,FAMILY,Work,FAMILY\n')
+  check(
+    'deduplicates groups case-insensitively, keeping the first spelling',
+    getCategories(duplicate).join('|') === 'Family|Work'
+  )
+
+  const merged = contactWith('CATEGORIES:Alpha,beta\nCATEGORIES:BETA,Gamma\n')
+  check('merges multiple CATEGORIES lines', getCategories(merged).join('|') === 'Alpha|beta|Gamma')
+
+  const rich = contactWith('CATEGORIES:Old\nBDAY:1990-01-01\nUID:uid-groups\n')
+  const rewritten = setCategories(rich, ['A, B', 'C'])
+  check('setCategories escapes a literal comma', rewritten.unknownLines.includes('CATEGORIES:A\\, B,C'))
+  check(
+    'setCategories removes the old CATEGORIES line and writes exactly one',
+    rewritten.unknownLines.filter((l) => /^CATEGORIES:/i.test(l)).length === 1
+  )
+  check(
+    'setCategories preserves other unknown lines',
+    rewritten.unknownLines.includes('BDAY:1990-01-01') && rewritten.unknownLines.includes('UID:uid-groups')
+  )
+  check('setCategories does not mutate the original contact', rich.unknownLines.includes('CATEGORIES:Old'))
+
+  const removed = setCategories(rich, [])
+  check(
+    'setCategories with no names removes the CATEGORIES line',
+    !removed.unknownLines.some((l) => /^CATEGORIES:/i.test(l))
+  )
+  check('an empty group list leaves no blank CATEGORIES line', !removed.unknownLines.includes('CATEGORIES:'))
+
+  const exported = serializeVCardFile([rewritten])
+  const reparsed = parseVCardFile(exported).contacts[0]
+  check('CATEGORIES survives export and re-parse', getCategories(reparsed).join('|') === 'A, B|C')
+  check('a groups export is still vCard 3.0', exported.includes('VERSION:3.0') && !exported.includes('VERSION:2.1'))
+  check(
+    'other unknown lines survive a group export',
+    reparsed.unknownLines.some((l) => l.startsWith('BDAY')) && reparsed.unknownLines.some((l) => l.startsWith('UID'))
+  )
+}
+
+console.log('\n== groups: batch setGroupsForSelected ==')
+{
+  const source = [
+    vcard('Alpha Contact', 'CATEGORIES:Alpha\nBDAY:1990-01-01\n'),
+    vcard('Beta Contact', 'CATEGORIES:Beta\n'),
+    vcard('No Group Contact'),
+  ].join('')
+  await loadFiles([new FakeFile('groups-batch.vcf', source)])
+  const file = get(files).find((f) => f.name === 'groups-batch.vcf')
+  const [alpha, beta, none] = file.contacts
+  const rawBefore = file.contacts.map((c) => c.raw)
+  const current = () => get(files).find((f) => f.id === file.id)
+  const find = (id) => current().contacts.find((c) => c.id === id)
+
+  let changed = setGroupsForSelected(file.id, [alpha.id, beta.id], 'add', ['Shared'])
+  check('add reports how many contacts changed', changed === 2)
+  check('add unions groups', getCategories(find(alpha.id)).join('|') === 'Alpha|Shared')
+  check('add keeps existing groups on every contact', getCategories(find(beta.id)).join('|') === 'Beta|Shared')
+  check('add marks changed contacts edited', find(alpha.id).edited === true && find(beta.id).edited === true)
+  check('add leaves unselected contacts untouched', find(none.id) === none && find(none.id).edited === undefined)
+  check('add does not rewrite any raw snapshot', current().contacts.every((c, i) => c.raw === rawBefore[i]))
+  check('add preserves other unknown lines', find(alpha.id).unknownLines.includes('BDAY:1990-01-01'))
+
+  const alphaBeforeNoop = find(alpha.id)
+  changed = setGroupsForSelected(file.id, [alpha.id], 'add', ['shared'])
+  check('adding an existing group in different case changes nothing', changed === 0 && find(alpha.id) === alphaBeforeNoop)
+
+  changed = setGroupsForSelected(file.id, [alpha.id, beta.id], 'remove', ['Shared'])
+  check('remove reports how many contacts changed', changed === 2)
+  check('remove subtracts only the requested group', getCategories(find(alpha.id)).join('|') === 'Alpha')
+  check('remove keeps the other groups', getCategories(find(beta.id)).join('|') === 'Beta')
+
+  const betaBeforeNoop = find(beta.id)
+  changed = setGroupsForSelected(file.id, [beta.id], 'remove', ['Missing'])
+  check('removing an absent group changes nothing', changed === 0 && find(beta.id) === betaBeforeNoop)
+
+  changed = setGroupsForSelected(file.id, [alpha.id, none.id], 'replace', ['New', 'new', 'Other'])
+  check('replace reports how many contacts changed', changed === 2)
+  check('replace overwrites the group list', getCategories(find(alpha.id)).join('|') === 'New|Other')
+  check('replace adds groups to a previously ungrouped contact', getCategories(find(none.id)).join('|') === 'New|Other')
+
+  const noneBeforeNoop = find(none.id)
+  changed = setGroupsForSelected(file.id, [none.id], 'replace', ['other', 'NEW'])
+  check(
+    'replace with the same set in different case changes nothing',
+    changed === 0 && find(none.id) === noneBeforeNoop
+  )
+
+  changed = setGroupsForSelected(file.id, [alpha.id], 'replace', [])
+  check('replace with no names removes the CATEGORIES line', !find(alpha.id).unknownLines.some((l) => /^CATEGORIES:/i.test(l)))
+  check('replace with no names reports the change', changed === 1)
+  check('removing all groups still marks the contact edited', find(alpha.id).edited === true)
+  check('no blank CATEGORIES line is left behind', !find(alpha.id).unknownLines.includes('CATEGORIES:'))
+}
+
+console.log('\n== groups: 11 without groups, 200 with groups ==')
+{
+  const cards = []
+  for (let i = 0; i < 11; i++) cards.push(vcard(`Ungrouped ${i}`))
+  for (let i = 0; i < 200; i++) cards.push(vcard(`Grouped ${i}`, 'CATEGORIES:Existing\n'))
+
+  await loadFiles([new FakeFile('groups-many.vcf', cards.join(''))])
+  const file = get(files).find((f) => f.name === 'groups-many.vcf')
+  const ungrouped = file.contacts.filter((c) => getCategories(c).length === 0)
+  const grouped = file.contacts.filter((c) => getCategories(c).length > 0)
+  const groupedBefore = new Map(grouped.map((c) => [c.id, c]))
+
+  check('the fixture has 11 contacts without groups', ungrouped.length === 11)
+  check('the fixture has 200 contacts with groups', grouped.length === 200)
+
+  const changed = setGroupsForSelected(file.id, ungrouped.map((c) => c.id), 'add', ['NewGroup'])
+  const after = get(files).find((f) => f.id === file.id)
+  const afterById = new Map(after.contacts.map((c) => [c.id, c]))
+
+  check('the ungrouped-only operation changes exactly 11 contacts', changed === 11)
+  check(
+    'all 200 already-grouped contacts keep the same object',
+    grouped.every((c) => afterById.get(c.id) === groupedBefore.get(c.id))
+  )
+  check(
+    'the 200 already-grouped contacts keep only their existing group',
+    grouped.every((c) => getCategories(afterById.get(c.id)).join('|') === 'Existing')
+  )
+  check('the 11 changed contacts got the new group', ungrouped.every((c) => getCategories(afterById.get(c.id)).includes('NewGroup')))
+  check('every contact in the file now belongs to at least one group', after.contacts.every((c) => getCategories(c).length > 0))
 }
 
 console.log('\n== settings persistence ==')

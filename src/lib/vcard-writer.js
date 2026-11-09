@@ -28,6 +28,12 @@ function escapeValue(value) {
     .replace(/;/g, '\\;')
 }
 
+/** Serialize group names as one CATEGORIES line, escaping each name so a
+ * literal comma (or backslash/semicolon/newline) survives a round trip. */
+export function formatCategoriesLine(names) {
+  return `CATEGORIES:${(names ?? []).map(escapeValue).join(',')}`
+}
+
 // N/ADR pack several components into one value separated by unescaped ';'.
 // Each component's own content must be escaped first so a real semicolon or
 // comma inside e.g. a street address doesn't get mistaken for a separator.

@@ -7,6 +7,7 @@ import { writable, derived, get } from 'svelte/store'
 import { parseVCardFile } from './vcard-parser.js'
 import { newId } from './id.js'
 import { hasUid } from './contact-identity.js'
+import { categoriesEqual, combineCategories, getCategories, setCategories } from './categories.js'
 
 export const MAX_RECOMMENDED_FILES = 5
 
@@ -242,6 +243,36 @@ export function batchSetField(fileId, contactIds, fieldKey, value) {
         : f
     )
   )
+}
+
+/** Apply one group operation (add / remove / replace) to every listed
+ * contact in one file, in one atomic update. Contacts whose resulting group
+ * set is unchanged are left as the exact same object — no edited badge and no
+ * rewritten CATEGORIES line. Changed contacts get `edited: true`; every other
+ * field, including the original raw snapshot, is preserved.
+ * Returns the number of contacts that changed. */
+export function setGroupsForSelected(fileId, contactIds, mode, names) {
+  const idSet = new Set(contactIds ?? [])
+  if (!fileId || idSet.size === 0) return 0
+
+  let changed = 0
+  files.update((current) =>
+    current.map((f) => {
+      if (f.id !== fileId) return f
+      return {
+        ...f,
+        contacts: f.contacts.map((c) => {
+          if (!idSet.has(c.id)) return c
+          const before = getCategories(c)
+          const after = combineCategories(before, mode, names)
+          if (categoriesEqual(before, after)) return c
+          changed++
+          return { ...setCategories(c, after), edited: true }
+        }),
+      }
+    })
+  )
+  return changed
 }
 
 /** fileId -> Set<contactId>. Per-file so selecting in one file's panel

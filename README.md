@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.9.1
+# Local vCard Manager — v0.10.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -36,9 +36,10 @@ src/
   lib/
     vcard-parser.js   # raw-line + cozy-vcard hybrid parser -> internal contact model
     vcard-writer.js    # internal contact model -> vCard 3.0 text (escaping, folding)
-    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, edits, missing-UID repair, file creation
+    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, group ops, edits, missing-UID repair, file creation
     contact-identity.js # shared "same contact" rules: UID/email/phone/name normalization and matching
     compare.js          # pure file-cleanup and contact-comparison logic
+    categories.js       # pure CATEGORIES group logic: add/remove/replace, dedupe, counts
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
     id.js              # shared id generator
@@ -46,10 +47,11 @@ src/
     Toolbar.svelte      # open/new-file controls, file chips, layout toggle, settings gear
     Settings.svelte     # drag-action popover
     DropConfirm.svelte  # "ask each time" confirmation dialog (single or bulk)
-    FilePanel.svelte    # per-file list + filter; selection bar; export button; file-actions menu; SortableJS drop target/source
-    ContactRow.svelte   # one contact row; checkbox, drag handle, expandable detail, edit toggle
+    FilePanel.svelte    # per-file list + text/group filters; selection bar; export button; file-actions menu; group operations; SortableJS drop target/source
+    ContactRow.svelte   # one contact row; checkbox, drag handle, group badges, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
     BatchEditModal.svelte # set one field across every selected contact
+    GroupEditModal.svelte # add/remove/replace groups across a selection
     CompareModal.svelte # tabbed Compare dialog: cleanup + contact comparison
     ContactCompare.svelte # two-file contact comparison: matched/only lists, filter
     ContactDiff.svelte  # field-by-field table for one contact (or one side only)
@@ -63,4 +65,5 @@ examples/
   compare-alpha.vcf    # target file: originals + Beta copies + Gamma copies
   compare-beta.vcf     # two contacts also present in compare-alpha.vcf
   compare-gamma.vcf    # two contacts also present in compare-alpha.vcf
+  groups.vcf           # CATEGORIES fixture: ungrouped, single/many, escaped comma, prefix, duplicates
 ```

@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.10.0
+
+- Contacts can carry multiple groups through vCard `CATEGORIES`, shown as small badges on each row.
+- The batch bar has a **Groups…** action that can add, remove, or replace groups across the current selection in one atomic update.
+- Group names are matched case-insensitively; duplicates are collapsed, and a literal comma in a group name is written as `\,`.
+- The panel header can filter by any group in the file or by **No group**; select-all-visible continues to select only what the filters show.
+- The file-actions menu can add one chosen group to every contact that has no groups.
+- `examples/groups.vcf` covers ungrouped, single-group, multi-group, escaped-comma, property-prefixed, and duplicate-case cards.
+- Export remains vCard 3.0 and preserves every other unmodeled vCard line.
+
 ## v0.9.1
 
 - The **Compare** dialog now has a **Compare contacts** tab that compares any two open files.

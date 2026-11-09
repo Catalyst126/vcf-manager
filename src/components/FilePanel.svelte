@@ -4,6 +4,7 @@
   import Sortable from 'sortablejs'
   import ContactRow from './ContactRow.svelte'
   import BatchEditModal from './BatchEditModal.svelte'
+  import GroupEditModal from './GroupEditModal.svelte'
   import {
     closeFile,
     DRAG_GROUP,
@@ -18,7 +19,9 @@
     files,
     countMissingUid,
     addMissingUids,
+    setGroupsForSelected,
   } from '../lib/file-state.js'
+  import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { settings } from '../lib/settings.js'
   import { serializeVCardFile } from '../lib/vcard-writer.js'
   import { downloadTextFile } from '../lib/download.js'
@@ -35,16 +38,33 @@
   let uidMessage = ''
   let uidMenuBtn
   let lastFileId = file.id
+  let groupFilter = ''
+  let groupEditOpen = false
+  let ungroupedEditOpen = false
 
   function exportFile() {
     downloadTextFile(file.name, serializeVCardFile(file.contacts))
   }
 
   $: missingUidCount = countMissingUid(file)
+  $: fileGroups = collectGroupCounts(file.contacts)
+  $: ungroupedContacts = file.contacts.filter((c) => getCategories(c).length === 0)
+  $: ungroupedIds = ungroupedContacts.map((c) => c.id)
+  $: ungroupedCount = ungroupedContacts.length
   $: if (file.id !== lastFileId) {
     lastFileId = file.id
     uidMenuOpen = false
     uidMessage = ''
+    groupFilter = ''
+    groupEditOpen = false
+    ungroupedEditOpen = false
+  }
+  $: if (
+    groupFilter &&
+    groupFilter !== '__none__' &&
+    !fileGroups.some((g) => g.name.toLowerCase() === groupFilter.toLowerCase())
+  ) {
+    groupFilter = ''
   }
 
   function clickOutside(node) {
@@ -69,24 +89,30 @@
   }
 
   $: needle = query.trim().toLowerCase()
-  $: visible = !needle
-    ? file.contacts
-    : file.contacts.filter((c) => {
-        const haystack = [
-          c.fn,
-          c.org,
-          c.note,
-          ...c.tel.map((t) => t.value),
-          ...c.email.map((e) => e.value),
-          ...c.adr.map((a) => a.display),
-        ]
-          .join(' ')
-          .toLowerCase()
-        return haystack.includes(needle)
-      })
+  $: filterGroupKey = groupFilter.toLowerCase()
+  $: visible = file.contacts.filter((c) => {
+    if (needle) {
+      const haystack = [
+        c.fn,
+        c.org,
+        c.note,
+        ...c.tel.map((t) => t.value),
+        ...c.email.map((e) => e.value),
+        ...c.adr.map((a) => a.display),
+      ]
+        .join(' ')
+        .toLowerCase()
+      if (!haystack.includes(needle)) return false
+    }
+    if (!groupFilter) return true
+    const groups = getCategories(c)
+    if (groupFilter === '__none__') return groups.length === 0
+    return groups.some((g) => g.toLowerCase() === filterGroupKey)
+  })
 
   $: sel = $selection.get(file.id) ?? new Set()
   $: selectedIds = [...sel]
+  $: selectedContacts = file.contacts.filter((c) => sel.has(c.id))
   $: allVisibleSelected = visible.length > 0 && visible.every((c) => sel.has(c.id))
   $: otherFiles = $files.filter((f) => f.id !== file.id)
 
@@ -110,6 +136,22 @@
     batchSetField(file.id, selectedIds, fieldKey, value)
     batchEditOpen = false
     clearSelection(file.id)
+  }
+
+  function applyGroups(mode, names) {
+    setGroupsForSelected(file.id, selectedIds, mode, names)
+    groupEditOpen = false
+    clearSelection(file.id)
+  }
+
+  function applyUngroupedGroup(_mode, names) {
+    setGroupsForSelected(file.id, ungroupedIds, 'add', names)
+    ungroupedEditOpen = false
+  }
+
+  function openUngroupedGroup() {
+    uidMenuOpen = false
+    ungroupedEditOpen = true
   }
 
   onMount(() => {
@@ -173,6 +215,13 @@
   <div class="panel-head">
     <input class="select-all" type="checkbox" checked={allVisibleSelected} on:change={toggleSelectAllVisible} aria-label="Select all visible contacts" />
     <input class="search" type="search" placeholder="Filter contacts…" bind:value={query} />
+    <select class="group-filter" bind:value={groupFilter} aria-label="Filter by group">
+      <option value="">All groups</option>
+      {#each fileGroups as g (g.name)}
+        <option value={g.name}>{g.name} ({g.count})</option>
+      {/each}
+      <option value="__none__">No group</option>
+    </select>
     <span class="count">{visible.length} / {file.contacts.length} contacts</span>
     <button class="export-btn" disabled={file.contacts.length === 0} on:click={exportFile}>
       Export (.vcf, 3.0)
@@ -184,7 +233,7 @@
         class="menu-btn"
         class:active={uidMenuOpen}
         on:click={() => (uidMenuOpen = !uidMenuOpen)}
-        disabled={missingUidCount === 0}
+        disabled={missingUidCount === 0 && ungroupedCount === 0}
         aria-label="File actions"
         aria-haspopup="menu"
         aria-expanded={uidMenuOpen}
@@ -197,6 +246,11 @@
           {#if missingUidCount > 0}
             <button class="menu-item" role="menuitem" on:click={doAddMissingUids}>
               Add missing UIDs ({missingUidCount})
+            </button>
+          {/if}
+          {#if ungroupedCount > 0}
+            <button class="menu-item" role="menuitem" on:click={openUngroupedGroup}>
+              Add group to ungrouped contacts… ({ungroupedCount})
             </button>
           {/if}
         </div>
@@ -225,6 +279,7 @@
       </div>
 
       <button class="batch-btn" on:click={() => (batchEditOpen = true)}>Edit field…</button>
+      <button class="batch-btn" on:click={() => (groupEditOpen = true)}>Groups…</button>
       <button class="batch-btn ghost" on:click={() => clearSelection(file.id)}>Clear</button>
     </div>
   {/if}
@@ -233,11 +288,34 @@
     <BatchEditModal count={sel.size} onApply={applyBatchEdit} onCancel={() => (batchEditOpen = false)} />
   {/if}
 
+  {#if groupEditOpen}
+    <GroupEditModal
+      contacts={selectedContacts}
+      fileContacts={file.contacts}
+      onApply={applyGroups}
+      onCancel={() => (groupEditOpen = false)}
+    />
+  {/if}
+
+  {#if ungroupedEditOpen}
+    <GroupEditModal
+      title="Add group to ungrouped contacts"
+      contacts={ungroupedContacts}
+      fileContacts={file.contacts}
+      fixedMode="add"
+      singleName
+      onApply={applyUngroupedGroup}
+      onCancel={() => (ungroupedEditOpen = false)}
+    />
+  {/if}
+
   <div class="list" bind:this={listEl} data-file-id={file.id}>
     {#each visible as contact (contact.id)}
       <ContactRow {contact} fileId={file.id} />
     {:else}
-      <div class="empty">No contacts match “{query}”.</div>
+      <div class="empty">
+        {query || groupFilter ? 'No contacts match the current filters.' : 'No contacts.'}
+      </div>
     {/each}
   </div>
 </div>
@@ -322,6 +400,17 @@
 
   .search::placeholder {
     color: var(--text-faint);
+  }
+
+  .group-filter {
+    flex-shrink: 0;
+    max-width: 170px;
+    background: var(--panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 6px 8px;
+    font-size: 12.5px;
   }
 
   .count {

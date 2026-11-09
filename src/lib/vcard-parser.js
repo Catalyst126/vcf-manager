@@ -212,6 +212,29 @@ function parseContactBlock(lines, rawText) {
   }
 }
 
+/** True when a raw line is a CATEGORIES property, optionally written with a
+ * property-group prefix (item1.CATEGORIES:) and/or parameters
+ * (CATEGORIES;TYPE=...:). The property name is matched case-insensitively. */
+export function isCategoriesLine(line) {
+  const text = String(line ?? '')
+  const colon = text.indexOf(':')
+  if (colon === -1) return false
+  const left = text.slice(0, colon)
+  const semi = left.indexOf(';')
+  const namePart = semi === -1 ? left : left.slice(0, semi)
+  const name = namePart.slice(namePart.lastIndexOf('.') + 1).trim()
+  return name.toUpperCase() === 'CATEGORIES'
+}
+
+/** Parse one CATEGORIES line into its unescaped group names. The values are
+ * comma-separated, with a literal comma written as `\,`. Returns [] for a
+ * line that isn't CATEGORIES. */
+export function parseCategoriesLine(line) {
+  if (!isCategoriesLine(line)) return []
+  const colon = line.indexOf(':')
+  return splitEscaped(line.slice(colon + 1), ',').map(unescapeValue)
+}
+
 /** Parse a full .vcf file's text into { contacts, warnings }. */
 export function parseVCardFile(text) {
   const lines = unfoldLines(text)

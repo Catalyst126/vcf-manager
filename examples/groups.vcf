@@ -1,0 +1,49 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:No Groups
+N:Groups;No;;;
+TEL;TYPE=CELL:+1 555 0100
+EMAIL;TYPE=WORK:no.groups@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:One Group
+N:Group;One;;;
+TEL;TYPE=CELL:+1 555 0101
+CATEGORIES:myContacts
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Many Groups
+N:Groups;Many;;;
+EMAIL;TYPE=WORK:many.groups@example.com
+CATEGORIES:myContacts,Family,Work
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Comma Group
+N:Group;Comma;;;
+TEL;TYPE=HOME:+1 555 0103
+CATEGORIES:Family\, Friends,Travel
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Prefixed Group
+N:Group;Prefixed;;;
+EMAIL;TYPE=HOME:prefixed@example.com
+item1.CATEGORIES:Work
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Duplicate Case
+N:Case;Duplicate;;;
+CATEGORIES:Family,family,FAMILY
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Multiple Lines
+N:Lines;Multiple;;;
+CATEGORIES:myContacts,Travel
+CATEGORIES:Work,FAMILY
+UID:groups-example-0007
+END:VCARD

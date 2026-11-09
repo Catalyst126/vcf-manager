@@ -1,6 +1,7 @@
 <script>
   import ContactEditor from './ContactEditor.svelte'
   import { updateContact, selection, toggleSelect } from '../lib/file-state.js'
+  import { getCategories } from '../lib/categories.js'
 
   export let contact
   export let fileId
@@ -10,6 +11,7 @@
   let editing = false
 
   $: isSelected = $selection.get(fileId)?.has(contact.id) ?? false
+  $: groups = getCategories(contact)
 
   function startEdit() {
     open = true
@@ -40,6 +42,13 @@
       <span class="caret">{open ? '▾' : '▸'}</span>
       <span class="fn">{contact.fn}</span>
       {#if contact.org}<span class="org">{contact.org}</span>{/if}
+      {#if groups.length}
+        <span class="groups">
+          {#each groups as group (group)}
+            <span class="badge group" title={`Group: ${group}`}>{group}</span>
+          {/each}
+        </span>
+      {/if}
       <span class="preview">{contact.tel[0]?.value ?? contact.email[0]?.value ?? ''}</span>
       {#if contact.edited}
         <span class="badge edited" title="Modified since import">edited</span>
@@ -209,6 +218,14 @@
     white-space: nowrap;
   }
 
+  .groups {
+    display: flex;
+    gap: 4px;
+    flex-shrink: 0;
+    max-width: 260px;
+    overflow: hidden;
+  }
+
   .preview {
     color: var(--text-faint);
     font-family: var(--font-mono);
@@ -235,6 +252,16 @@
   .badge.edited {
     color: var(--accent);
     background: var(--accent-soft);
+  }
+
+  .badge.group {
+    color: var(--text-muted);
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .details {

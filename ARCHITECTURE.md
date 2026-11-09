@@ -64,6 +64,8 @@ parser/writer:
   // so export never silently drops data. Never shown in the structured
   // edit UI — only visible via "Show original source", and passed straight
   // through by the writer. See "Deviations from the spec" #3.
+  // CATEGORIES lives here too: categories.js reads and rewrites those lines
+  // through parser/writer helpers, but the contact shape stays unchanged.
 
   raw: 'BEGIN:VCARD\n...\nEND:VCARD', // the ORIGINAL block, unfolded but
   // otherwise untouched, captured once at parse time and never rewritten.
@@ -101,6 +103,10 @@ src/
     compare.js        Pure comparison logic: compareForCleanup() for the
                        cleanup workflow, and compareTwoFiles()/diffContacts()
                        for contact-level comparison. No store access.
+    categories.js     Pure group logic over CATEGORIES lines in unknownLines:
+                       get/set, case-insensitive dedupe, add/remove/replace,
+                       and per-file group counts. Raw syntax stays in the
+                       parser/writer.
     settings.js       localStorage-backed settings (currently just dragAction).
     download.js       The one DOM-touching helper split out of file-state.js:
                        triggers a browser file-save via a throwaway <a download>.
@@ -110,6 +116,8 @@ src/
     Settings.svelte     Drag-action popover.
     DropConfirm.svelte  "Ask each time" confirmation modal (handles 1 or N contacts).
     BatchEditModal.svelte  Set one field across every selected contact.
+    GroupEditModal.svelte  Add/remove/replace groups across a selection, with
+                         per-group counts and a replace-all confirmation.
     CompareModal.svelte Tabbed dialog: "Clean up" (pick a target + reference
                         files, preview keep/remove counts, create a cleaned
                         copy) and "Compare contacts".
@@ -117,10 +125,12 @@ src/
                         only-B, filter, expandable rows. Read-only.
     ContactDiff.svelte  Field-by-field diff table for one pair (or one contact
                         against a missing side).
-    FilePanel.svelte    Per-file list: filter, selection bar, export button,
-                         and the SortableJS instance (drag source + drop target).
-    ContactRow.svelte   One contact: checkbox, drag handle, expand/collapse,
-                         read-only detail grid OR <ContactEditor>, raw-source toggle.
+    FilePanel.svelte    Per-file list: text + group filters, selection bar,
+                         export button, file-actions menu, group operations, and
+                         the SortableJS instance (drag source + drop target).
+    ContactRow.svelte   One contact: checkbox, drag handle, group badges,
+                         expand/collapse, read-only detail grid OR
+                         <ContactEditor>, raw-source toggle.
     ContactEditor.svelte  The inline edit form. Owns its own draft (a
                            structuredClone of the contact) until Save.
   routes/
@@ -132,6 +142,8 @@ scripts/
                           — plain Node against the store/parser/writer.
 examples/
   sample.vcf          Mixed 2.1/3.0/4.0 fixture for manual testing.
+  groups.vcf         CATEGORIES fixture: ungrouped, single/many groups,
+                      escaped comma, property prefix, duplicate case.
 ```
 
 ## Parser (`vcard-parser.js`)
@@ -164,6 +176,10 @@ For anything captured in `unknownLines` at parse time, it re-emits that
 line **verbatim** (through the same folding pass, nothing else). That line
 keeps whatever parameter syntax it arrived with — see deviation #3 below.
 
+The parser also exports CATEGORIES-line recognition/parsing helpers, and the
+writer exports `formatCategoriesLine()`. `categories.js` uses those helpers,
+so raw vCard syntax never leaks into the store or UI code.
+
 ## State flow
 
 `file-state.js` exports a handful of Svelte stores (`files`, `activeFileId`,
@@ -173,9 +189,9 @@ always go through one of these functions:
 
 `loadFiles` · `createNewFile` · `createFileFromContacts` · `closeFile` ·
 `setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
-`batchRemove` · `batchSetField` · `toggleSelect` · `setManySelected` ·
-`clearSelection` · `countMissingUid` / `addMissingUids` · `requestDrop` /
-`resolveDrop`
+`batchRemove` · `batchSetField` · `setGroupsForSelected` · `toggleSelect` ·
+`setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
+`requestDrop` / `resolveDrop`
 
 `createFileFromContacts(name, contacts)` is how the compare feature turns a
 kept-contact list into a real open file. It deep-clones every contact with a
@@ -258,6 +274,14 @@ Every one of them does one atomic `files.update(...)` (or `selection.update`)
 producing new array/object references, which is what makes Svelte's
 reactivity pick up the change. If you add a new mutation, follow that
 pattern — don't mutate a contact or file object in place.
+
+`setGroupsForSelected(fileId, contactIds, mode, names)` applies add, remove,
+or replace to one file's selected contacts in one update. Group sets are
+compared case-insensitively; a contact whose result is unchanged keeps the
+same object (no edited badge, no rewritten line). Changed contacts get
+`edited: true` while their original `raw` snapshot stays untouched.
+CATEGORIES syntax stays behind the parser/writer helpers used by
+`categories.js`.
 
 ## Drag-and-drop wiring
 
@@ -362,7 +386,7 @@ previous version — v0.1.0 file loading, v0.2.0 multi-panel layouts, v0.3.0
 drag-and-drop (copy only), v0.4.0 settings (copy/move/ask), v0.5.0 inline
 editing, v0.6.0 selection + batch ops, v0.7.0 new-file creation + the
 writer/export, v0.8.0 missing-UID detection + repair, v0.9.0 file cleanup
-comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison. There was no
-dedicated "fix bugs" version —
+comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison, v0.10.0
+group management via CATEGORIES. There was no dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.
