@@ -11,6 +11,9 @@ A Vite + Svelte 5 single-page app for viewing, editing, and moving contacts
 between vCard (`.vcf`) files, entirely client-side. No backend, no build-time
 or runtime network calls, no analytics. `npm run dev` and it works offline.
 
+Per-version notes live in `CHANGELOG.md`; future version notes go into
+`CHANGELOG.md` only, never into `README.md`.
+
 ## Tech stack
 
 - **Svelte 5**, written in the classic `export let` / `$:` / `on:click` style
