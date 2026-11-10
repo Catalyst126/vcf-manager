@@ -103,6 +103,9 @@ src/
     compare.js        Pure comparison logic: compareForCleanup() for the
                        cleanup workflow, and compareTwoFiles()/diffContacts()
                        for contact-level comparison. No store access.
+    duplicates.js     Pure duplicate logic for one file: connected-group
+                       finding via the shared matchContacts rules, conflict
+                       detection, and merge building. No store access.
     categories.js     Pure group logic over CATEGORIES lines in unknownLines:
                        get/set, case-insensitive dedupe, add/remove/replace,
                        and per-file group counts. Raw syntax stays in the
@@ -118,6 +121,9 @@ src/
     BatchEditModal.svelte  Set one field across every selected contact.
     GroupEditModal.svelte  Add/remove/replace groups across a selection, with
                          per-group counts and a replace-all confirmation.
+    DuplicatesModal.svelte  Find duplicates in one file, choose which contact
+                         to keep, resolve field conflicts, merge or delete
+                         copies, and bulk-merge identical groups.
     CompareModal.svelte Tabbed dialog: "Clean up" (pick a target + reference
                         files, preview keep/remove counts, create a cleaned
                         copy) and "Compare contacts".
@@ -144,6 +150,9 @@ examples/
   sample.vcf          Mixed 2.1/3.0/4.0 fixture for manual testing.
   groups.vcf         CATEGORIES fixture: ungrouped, single/many groups,
                       escaped comma, property prefix, duplicate case.
+  duplicates.vcf     Duplicate fixture: exact copies, shared email, name and
+                      phone, note conflict, chained group, and non-matches
+                      (different UIDs, empty names, name-only opt-in pair).
 ```
 
 ## Parser (`vcard-parser.js`)
@@ -191,6 +200,7 @@ always go through one of these functions:
 `setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
 `batchRemove` · `batchSetField` · `setGroupsForSelected` · `toggleSelect` ·
 `setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
+`mergeContacts` · `removeDuplicateCopies` · `mergeDuplicateGroups` ·
 `requestDrop` / `resolveDrop`
 
 `createFileFromContacts(name, contacts)` is how the compare feature turns a
@@ -283,6 +293,55 @@ same object (no edited badge, no rewritten line). Changed contacts get
 CATEGORIES syntax stays behind the parser/writer helpers used by
 `categories.js`.
 
+## Duplicate finder and merge (`duplicates.js`)
+
+The v0.11.0 duplicate finder works inside **one** file and deliberately
+reuses `matchContacts`/`buildContactIndex` from `contact-identity.js` rather
+than defining a second idea of "the same person." That means the Compare
+feature and the duplicate finder can never disagree about a match, and the
+conservative rules documented above apply unchanged: different UIDs never
+match, and empty values never match.
+
+`findDuplicateGroups(contacts, { matchNameOnly })`:
+
+- Ignores cards with no real name, email, or phone. The parser fills an
+  otherwise empty card with a synthetic name such as `(no name)` or a string
+  made only of `N` separators (`; ; ; ;`), and those must not match each
+  other. `isBlankContact` recognizes both forms.
+- Excludes name-only matches unless `matchNameOnly` is true.
+- Uses the same candidate index as Compare, then unions matched pairs, so
+  groups are **connected sets**, not cliques. A group is marked `chained`
+  when its matched-pair count is less than `n(n-1)/2`; the dialog warns
+  before merging one.
+- Reports every matched pair with its Compare reason, an `identical` flag,
+  and a default primary chosen by `countFilledFields` (ties keep the earlier
+  contact).
+
+Merging is split into pure building and one atomic store write:
+
+- `findMergeConflicts` lists single-value conflicts (name, name parts,
+  organization, title, nickname, note, birthday, photo). Empty values are not
+  options; the primary's non-empty value is the default. Notes may also use
+  `NOTE_KEEP_BOTH`, which joins distinct notes with a blank line.
+- `buildMerge` keeps the primary's `id`, `UID`, `sourceVersion`, and original
+  `raw` snapshot. Lists (`tel`, `email`, `url`, `adr`, `custom`) are unioned
+  and deduped by normalized content while keeping the first label; CATEGORIES
+  are unioned through `categories.js`; other `unknownLines` are exact-deduped.
+  A second `UID`, `PRODID`, or `REV` is never added. The result is marked
+  `edited`.
+- `mergeContacts` replaces the primary and removes the other copies in one
+  `files.update`. `removeDuplicateCopies` deletes copies without marking the
+  kept contact edited. `mergeDuplicateGroups` applies the bulk "merge all
+  identical" plan in one update. All three drop removed ids from that file's
+  selection; other selections are untouched.
+
+`DuplicatesModal.svelte` is presentation only: it derives groups and
+conflicts from the file, lets the user pick the primary and per-field values,
+shows `ContactDiff` against each other copy, and asks for confirmation before
+any mutation. The confirmation always states that the file on disk does not
+change and the change is lost if the tab closes before export. "Not
+duplicates" hides a group for the current dialog session only.
+
 ## Drag-and-drop wiring
 
 `FilePanel.svelte` creates one `SortableJS` instance per panel, all sharing
@@ -365,6 +424,12 @@ mode.
   editor's `normalizeCustomKey`) but are left as originally cased if never
   edited. A file with both `X-abLabel` and `X-ABLABEL` from different
   sources would show as two distinct custom fields, not merged.
+- **The duplicate dialog's interactions are not browser-automated.** Group
+  finding, conflict defaults, merge building, and all three store mutations
+  are covered by `npm run verify`; the modal's layout, radio/select wiring,
+  confirmations, and the "Not duplicates" hiding are reviewed but were not
+  clicked through by an automated browser test. The same applies to the
+  build-only CSP console check.
 
 ## How to verify a change
 
@@ -387,6 +452,7 @@ drag-and-drop (copy only), v0.4.0 settings (copy/move/ask), v0.5.0 inline
 editing, v0.6.0 selection + batch ops, v0.7.0 new-file creation + the
 writer/export, v0.8.0 missing-UID detection + repair, v0.9.0 file cleanup
 comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison, v0.10.0
-group management via CATEGORIES. There was no dedicated "fix bugs" version —
+group management via CATEGORIES, v0.11.0 duplicate finder + merge. There was
+no dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.

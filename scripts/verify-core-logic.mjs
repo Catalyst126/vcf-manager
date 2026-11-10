@@ -9,6 +9,7 @@
 // Stubs FileReader/localStorage so file-state.js and settings.js — both
 // written to be Node-testable on purpose — can run outside a browser.
 
+import { readFileSync } from 'node:fs'
 import { get } from 'svelte/store'
 
 let pass = 0
@@ -47,7 +48,50 @@ function vcard(fn, extra = '') {
   return `BEGIN:VCARD\nVERSION:3.0\nFN:${fn}\nN:${fn};;;;\n${extra}END:VCARD\n`
 }
 
-const { parseVCardFile } = await import('../src/lib/vcard-parser.js')
+function plainContact(over = {}) {
+  return {
+    id: 'c-test',
+    sourceVersion: '3.0',
+    fn: '',
+    n: { family: '', given: '', additional: '', prefix: '', suffix: '' },
+    org: '',
+    title: '',
+    nickname: '',
+    note: '',
+    tel: [],
+    email: [],
+    url: [],
+    adr: [],
+    custom: [],
+    unknownLines: [],
+    raw: '',
+    ...over,
+  }
+}
+
+function listKeys(contact, field) {
+  if (field === 'tel') return (contact?.tel ?? []).map((item) => normalizePhone(item?.value)).filter(Boolean)
+  if (field === 'email') return (contact?.email ?? []).map((item) => normalizeEmail(item?.value)).filter(Boolean)
+  if (field === 'url') return (contact?.url ?? []).map((item) => normalizeText(item?.value)).filter(Boolean)
+  if (field === 'adr') {
+    return (contact?.adr ?? [])
+      .map((adr) => {
+        const parts = [adr?.poBox, adr?.ext, adr?.street, adr?.city, adr?.region, adr?.postalCode, adr?.country].map(
+          (value) => normalizeText(value)
+        )
+        return parts.some(Boolean) ? parts.join('|').toLowerCase() : ''
+      })
+      .filter(Boolean)
+  }
+  if (field === 'custom') {
+    return (contact?.custom ?? [])
+      .map((item) => `${normalizeText(item?.key).toUpperCase()}|${normalizeText(item?.value)}`)
+      .filter(Boolean)
+  }
+  return []
+}
+
+const { parseVCardFile, getPropertyName } = await import('../src/lib/vcard-parser.js')
 const { serializeVCardFile } = await import('../src/lib/vcard-writer.js')
 const {
   files,
@@ -70,11 +114,27 @@ const {
   addMissingUids,
   createFileFromContacts,
   setGroupsForSelected,
+  mergeContacts,
+  removeDuplicateCopies,
+  mergeDuplicateGroups,
 } = await import('../src/lib/file-state.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
-const { matchContacts } = await import('../src/lib/contact-identity.js')
+const { matchContacts, normalizeText, normalizePhone, normalizeEmail, getUid } = await import(
+  '../src/lib/contact-identity.js'
+)
 const { compareForCleanup, compareTwoFiles, diffContacts } = await import('../src/lib/compare.js')
 const { getCategories, setCategories } = await import('../src/lib/categories.js')
+const {
+  findDuplicateGroups,
+  findMergeConflicts,
+  buildMerge,
+  isIdentical,
+  defaultPrimaryId,
+  countFilledFields,
+  getIdenticalMergePlan,
+  isBlankContact,
+  NOTE_KEEP_BOTH,
+} = await import('../src/lib/duplicates.js')
 
 console.log('\n== parser + writer ==')
 {
@@ -606,6 +666,427 @@ console.log('\n== groups: 11 without groups, 200 with groups ==')
   )
   check('the 11 changed contacts got the new group', ungrouped.every((c) => getCategories(afterById.get(c.id)).includes('NewGroup')))
   check('every contact in the file now belongs to at least one group', after.contacts.every((c) => getCategories(c).length > 0))
+}
+
+console.log('\n== duplicates: fixture cases ==')
+{
+  const text = readFileSync(new URL('../examples/duplicates.vcf', import.meta.url), 'utf8')
+  const contacts = parseVCardFile(text).contacts
+  check('duplicates fixture has at least 10 cards', contacts.length >= 10)
+
+  const groups = findDuplicateGroups(contacts)
+  check('duplicates fixture finds five default groups', groups.length === 5)
+
+  const exact = groups.find((group) => group.contacts.length === 2 && group.contacts.every((c) => getUid(c) === 'dup-exact-1'))
+  check('exact duplicates are grouped by UID', Boolean(exact) && exact.reasons.includes('uid'))
+  check('exact duplicates are identical', exact?.identical === true)
+  check('exact duplicate group is not chained', exact?.chained === false)
+
+  const emailGroup = groups.find(
+    (group) =>
+      group.contacts.length === 2 &&
+      group.contacts.every((c) => c.email.some((entry) => entry.value === 'shared.email@example.com'))
+  )
+  check('same email with different names is grouped', Boolean(emailGroup) && emailGroup.reasons.includes('email'))
+  check('same email group is not identical', emailGroup?.identical === false)
+
+  const phoneGroup = groups.find((group) => group.contacts.length === 2 && group.contacts.every((c) => c.fn === 'Phone Pair'))
+  check('same name and phone is grouped', Boolean(phoneGroup) && phoneGroup.reasons.includes('phone-name'))
+
+  const nameOnlyContacts = contacts.filter((c) => c.fn === 'Name Only')
+  check('fixture has a name-only pair', nameOnlyContacts.length === 2)
+  check(
+    'name-only pair is not a default group',
+    !groups.some((group) => group.contacts.some((c) => nameOnlyContacts.includes(c)))
+  )
+  const withNames = findDuplicateGroups(contacts, { matchNameOnly: true })
+  check(
+    'name-only pair appears when opted in',
+    withNames.some((group) => group.contacts.length === 2 && group.contacts.every((c) => c.fn === 'Name Only'))
+  )
+
+  const diffA = contacts.find((c) => getUid(c) === 'dup-diff-uid-1')
+  const diffB = contacts.find((c) => getUid(c) === 'dup-diff-uid-2')
+  check(
+    'different UIDs never group, even with a shared email',
+    Boolean(diffA && diffB) && !groups.some((group) => group.contacts.includes(diffA) && group.contacts.includes(diffB))
+  )
+  check('matchContacts itself returns null for different UIDs', matchContacts(diffA, diffB) === null)
+
+  const emptyContacts = contacts.filter((c) => c.custom.some((item) => item.value === 'empty-name'))
+  check('fixture has two empty-name cards', emptyContacts.length === 2)
+  check('empty-name cards are treated as blank', emptyContacts.every((c) => isBlankContact(c)))
+  check(
+    'empty-name cards never group',
+    !groups.some((group) => group.contacts.some((c) => emptyContacts.includes(c)))
+  )
+
+  const noteGroup = groups.find((group) => group.contacts.length === 2 && group.contacts.every((c) => c.fn === 'Note Conflict'))
+  check('conflicting notes group is found', Boolean(noteGroup))
+  const noteConflict = findMergeConflicts(noteGroup.contacts, noteGroup.primaryId).find((conflict) => conflict.field === 'note')
+  check('conflicting notes are reported', Boolean(noteConflict) && noteConflict.options.length === 2)
+  check('conflicting notes default to the primary value', noteConflict?.defaultContactId === noteGroup.primaryId)
+
+  const chain = groups.find((group) => group.contacts.length === 3 && group.contacts.every((c) => c.fn.startsWith('Chain ')))
+  check('chained group is found', Boolean(chain))
+  check('chained group is marked chained', chain?.chained === true)
+}
+
+console.log('\n== duplicates: identity and default primary ==')
+{
+  const make = (over = {}) =>
+    plainContact({
+      id: 'a',
+      fn: 'Jane Doe',
+      n: { family: 'Doe', given: 'Jane', additional: '', prefix: '', suffix: '' },
+      tel: [
+        { id: 't1', type: 'CELL', value: '+1 555 111 2222' },
+        { id: 't2', type: 'HOME', value: '+1 555 333 4444' },
+      ],
+      email: [
+        { id: 'e1', type: 'WORK', value: 'jane@acme.com' },
+        { id: 'e2', type: 'HOME', value: 'jane@home.com' },
+      ],
+      url: [
+        { id: 'u1', type: 'WORK', value: 'https://acme.example/jane' },
+        { id: 'u2', type: 'HOME', value: 'https://home.example/jane' },
+      ],
+      adr: [
+        {
+          id: 'a1',
+          type: 'HOME',
+          poBox: '',
+          ext: '',
+          street: '1 Main St',
+          city: 'Springfield',
+          region: 'IL',
+          postalCode: '62704',
+          country: 'USA',
+          display: '1 Main St',
+        },
+        {
+          id: 'a2',
+          type: 'WORK',
+          poBox: '',
+          ext: '',
+          street: '2 Work St',
+          city: 'Springfield',
+          region: 'IL',
+          postalCode: '62704',
+          country: 'USA',
+          display: '2 Work St',
+        },
+      ],
+      ...over,
+    })
+
+  const base = make()
+  const reordered = make({
+    id: 'b',
+    edited: true,
+    raw: 'different raw',
+    tel: [...base.tel].reverse(),
+    email: [...base.email].reverse(),
+    url: [...base.url].reverse(),
+    adr: [...base.adr].reverse(),
+  })
+  check('isIdentical ignores reordered phones/emails/URLs/addresses', isIdentical(base, reordered) === true)
+  check('isIdentical ignores id, edited and raw', isIdentical(base, { ...reordered, id: 'other', edited: true, raw: 'x' }) === true)
+  check(
+    'isIdentical detects a changed phone',
+    isIdentical(base, make({ tel: [{ id: 't1', type: 'CELL', value: '+1 555 999 0000' }] })) === false
+  )
+  check(
+    'isIdentical detects a changed custom field',
+    isIdentical(base, make({ custom: [{ id: 'x', key: 'X-A', value: 'one' }] })) === false
+  )
+  check('isIdentical rejects missing contacts', isIdentical(null, base) === false)
+
+  const sparse = plainContact({ id: 'sparse', fn: 'Sparse' })
+  const rich = plainContact({
+    id: 'rich',
+    fn: 'Rich',
+    org: 'Acme',
+    email: [{ id: 'e', type: 'WORK', value: 'rich@example.com' }],
+    tel: [{ id: 't', type: 'CELL', value: '+1 555 0000' }],
+  })
+  check('countFilledFields counts more data as more filled', countFilledFields(rich) > countFilledFields(sparse))
+  check('defaultPrimaryId picks the most filled contact', defaultPrimaryId([sparse, rich]) === 'rich')
+  check(
+    'defaultPrimaryId breaks ties by file order',
+    defaultPrimaryId([sparse, plainContact({ id: 'sparse-2', fn: 'Sparse' })]) === 'sparse'
+  )
+}
+
+console.log('\n== duplicates: merge rules ==')
+{
+  const contacts = parseVCardFile(readFileSync(new URL('../examples/duplicates.vcf', import.meta.url), 'utf8')).contacts
+  const groups = findDuplicateGroups(contacts)
+  const emailGroup = groups.find(
+    (group) =>
+      group.contacts.length === 2 &&
+      group.contacts.every((c) => c.email.some((entry) => entry.value === 'shared.email@example.com'))
+  )
+  const emailOne = emailGroup.contacts.find((c) => c.fn === 'Email One')
+  const merged = buildMerge(emailGroup.contacts, emailOne.id, {})
+
+  check('merge keeps the primary id', merged.id === emailOne.id)
+  check('merge marks the result edited', merged.edited === true)
+  check('merge keeps the primary raw snapshot', merged.raw === emailOne.raw)
+  check('merge keeps the primary full name', merged.fn === 'Email One')
+  check('merge unions both phones', merged.tel.length === 2)
+  check('merge dedupes the shared email', merged.email.length === 1)
+  check('merge unions both URLs', merged.url.length === 2)
+  check('merge unions both addresses', merged.adr.length === 2)
+  check('merge unions both custom fields', merged.custom.length === 2)
+  check('merge unions CATEGORIES', getCategories(merged).sort().join('|') === 'Friends|Work')
+  check(
+    'merge keeps the primary REV and does not add a second',
+    merged.unknownLines.filter((line) => getPropertyName(line) === 'REV').length === 1
+  )
+
+  for (const field of ['tel', 'email', 'url', 'adr', 'custom']) {
+    const sourceKeys = new Set()
+    for (const contact of emailGroup.contacts) {
+      for (const key of listKeys(contact, field)) sourceKeys.add(key)
+    }
+    const mergedKeys = new Set(listKeys(merged, field))
+    check(`merge keeps every distinct ${field}`, [...sourceKeys].every((key) => mergedKeys.has(key)))
+  }
+
+  const noteGroup = groups.find((group) => group.contacts.length === 2 && group.contacts.every((c) => c.fn === 'Note Conflict'))
+  const noteFirst = noteGroup.contacts.find((c) => c.note === 'First note')
+  const noteSecond = noteGroup.contacts.find((c) => c.note === 'Second note')
+  check('default merge keeps the primary note', buildMerge(noteGroup.contacts, noteFirst.id, {}).note === 'First note')
+  check(
+    'merge honors a chosen note',
+    buildMerge(noteGroup.contacts, noteFirst.id, { note: noteSecond.id }).note === 'Second note'
+  )
+  check(
+    'merge can keep both notes joined by a blank line',
+    buildMerge(noteGroup.contacts, noteFirst.id, { note: NOTE_KEEP_BOTH }).note === 'First note\n\nSecond note'
+  )
+  check(
+    'merge accepts a Map of choices',
+    buildMerge(noteGroup.contacts, noteFirst.id, new Map([['note', noteSecond.id]])).note === 'Second note'
+  )
+
+  const uidA = parseVCardFile(vcard('UID A', 'UID:one\nEMAIL:u@example.com\n')).contacts[0]
+  const uidB = parseVCardFile(vcard('UID B', 'UID:two\nEMAIL:u@example.com\n')).contacts[0]
+  const uidMerged = buildMerge([uidA, uidB], uidA.id, {})
+  check('merge keeps only the primary UID value', getUid(uidMerged) === 'one')
+  check('merge never adds a second UID line', uidMerged.unknownLines.filter((line) => getPropertyName(line) === 'UID').length === 1)
+  check('merge drops the other UID value', !uidMerged.unknownLines.some((line) => /uid:two/i.test(line)))
+
+  const noUidPrimary = parseVCardFile(vcard('No UID', 'EMAIL:u@example.com\n')).contacts[0]
+  const withUidOther = parseVCardFile(vcard('With UID', 'UID:other-uid\nEMAIL:u@example.com\n')).contacts[0]
+  const noUidMerged = buildMerge([noUidPrimary, withUidOther], noUidPrimary.id, {})
+  check('a primary without a UID does not inherit another UID', getUid(noUidMerged) === '')
+
+  const prodA = plainContact({ id: 'prod-a', fn: 'Prod', unknownLines: ['PRODID:-//A//EN', 'REV:2024-01-01'] })
+  const prodB = plainContact({ id: 'prod-b', fn: 'Prod', unknownLines: ['PRODID:-//B//EN', 'REV:2024-02-02'] })
+  const prodMerged = buildMerge([prodA, prodB], prodA.id, {})
+  check(
+    'merge keeps the primary PRODID and REV',
+    prodMerged.unknownLines.includes('PRODID:-//A//EN') && prodMerged.unknownLines.includes('REV:2024-01-01')
+  )
+  check(
+    'merge never adds a second PRODID or REV',
+    prodMerged.unknownLines.filter((line) => getPropertyName(line) === 'PRODID').length === 1 &&
+      prodMerged.unknownLines.filter((line) => getPropertyName(line) === 'REV').length === 1
+  )
+
+  check('buildMerge returns null for empty input', buildMerge([], 'missing') === null)
+  check('findMergeConflicts returns no conflicts for one contact', findMergeConflicts([emailOne], emailOne.id).length === 0)
+}
+
+console.log('\n== duplicates: store updates ==')
+{
+  await loadFiles([
+    new FakeFile(
+      'duplicates-store.vcf',
+      [vcard('Keep Me', 'EMAIL:keep@example.com\n'), vcard('Remove Me', 'EMAIL:keep@example.com\n'), vcard('Other')].join('')
+    ),
+  ])
+  const file = get(files).find((f) => f.name === 'duplicates-store.vcf')
+  const [keep, remove, other] = file.contacts
+  const merged = buildMerge([keep, remove], keep.id, {})
+
+  toggleSelect(file.id, remove.id)
+  toggleSelect(file.id, other.id)
+  let notifications = 0
+  const unsubscribe = files.subscribe(() => notifications++)
+  notifications = 0
+  const removed = mergeContacts(file.id, keep.id, merged, [remove.id])
+  unsubscribe()
+
+  const after = get(files).find((f) => f.id === file.id)
+  check(
+    'mergeContacts removes exactly the removed id',
+    removed === 1 && after.contacts.length === 2 && !after.contacts.some((c) => c.id === remove.id)
+  )
+  check('mergeContacts keeps the primary contact', after.contacts.some((c) => c.id === keep.id))
+  check('mergeContacts marks the merged contact edited', after.contacts.find((c) => c.id === keep.id).edited === true)
+  check('mergeContacts keeps the primary raw snapshot', after.contacts.find((c) => c.id === keep.id).raw === keep.raw)
+  check('mergeContacts removes removed ids from the selection', !(get(selection).get(file.id)?.has(remove.id) ?? false))
+  check('mergeContacts leaves other selected ids selected', get(selection).get(file.id)?.has(other.id) === true)
+  check('mergeContacts performs one files update', notifications === 1)
+
+  check('mergeContacts ignores an unknown file', mergeContacts('missing-file', keep.id, merged, [remove.id]) === 0)
+  check('mergeContacts ignores an unknown primary', mergeContacts(file.id, 'missing-contact', merged, []) === 0)
+
+  await loadFiles([new FakeFile('duplicates-delete.vcf', [vcard('Copy Keep'), vcard('Copy Remove')].join(''))])
+  const deleteFile = get(files).find((f) => f.name === 'duplicates-delete.vcf')
+  const [copyKeep, copyRemove] = deleteFile.contacts
+  toggleSelect(deleteFile.id, copyRemove.id)
+  notifications = 0
+  const unsubscribeDelete = files.subscribe(() => notifications++)
+  notifications = 0
+  const deleted = removeDuplicateCopies(deleteFile.id, copyKeep.id, [copyRemove.id])
+  unsubscribeDelete()
+
+  const deleteAfter = get(files).find((f) => f.id === deleteFile.id)
+  check(
+    'removeDuplicateCopies removes exactly the requested id',
+    deleted === 1 && deleteAfter.contacts.length === 1 && deleteAfter.contacts[0].id === copyKeep.id
+  )
+  check('removeDuplicateCopies leaves the kept contact unedited', deleteAfter.contacts[0].edited === undefined)
+  check('removeDuplicateCopies cleans the selection', !(get(selection).get(deleteFile.id)?.has(copyRemove.id) ?? false))
+  check('removeDuplicateCopies performs one files update', notifications === 1)
+
+  const bulkCards = [
+    vcard('Bulk A', 'EMAIL:bulk-a@example.com\n'),
+    vcard('Bulk A', 'EMAIL:bulk-a@example.com\n'),
+    vcard('Bulk B', 'EMAIL:bulk-b@example.com\n'),
+    vcard('Bulk B', 'EMAIL:bulk-b@example.com\n'),
+  ].join('')
+  await loadFiles([new FakeFile('duplicates-bulk.vcf', bulkCards)])
+  const bulkFile = get(files).find((f) => f.name === 'duplicates-bulk.vcf')
+  const bulkGroups = findDuplicateGroups(bulkFile.contacts)
+  const bulkMerges = bulkGroups.map((group) => ({
+    primaryId: group.primaryId,
+    mergedContact: buildMerge(group.contacts, group.primaryId, {}),
+    removedIds: group.contactIds.filter((id) => id !== group.primaryId),
+  }))
+  notifications = 0
+  const unsubscribeBulk = files.subscribe(() => notifications++)
+  notifications = 0
+  const bulkRemoved = mergeDuplicateGroups(bulkFile.id, bulkMerges)
+  unsubscribeBulk()
+  const bulkAfter = get(files).find((f) => f.id === bulkFile.id)
+  check('bulk merge removes the expected contacts', bulkRemoved === 2 && bulkAfter.contacts.length === 2)
+  check('bulk merge performs one files update', notifications === 1)
+  check('bulk merge marks both survivors edited', bulkAfter.contacts.every((c) => c.edited === true))
+}
+
+console.log('\n== duplicates: bad input and speed ==')
+{
+  check('findDuplicateGroups handles missing input', findDuplicateGroups().length === 0)
+  check('findDuplicateGroups handles empty input', findDuplicateGroups([]).length === 0)
+  check('findDuplicateGroups ignores malformed contacts', findDuplicateGroups([null, undefined, {}, { id: 'x' }]).length === 0)
+  check(
+    'findDuplicateGroups accepts a null options object',
+    findDuplicateGroups(
+      [plainContact({ id: 'a', fn: 'Same' }), plainContact({ id: 'b', fn: 'Same' })],
+      null
+    ).length === 0
+  )
+  check('findMergeConflicts handles empty input', findMergeConflicts([], 'x').length === 0)
+  check(
+    'getIdenticalMergePlan handles null',
+    getIdenticalMergePlan(null).groups.length === 0 && getIdenticalMergePlan(null).removedCount === 0
+  )
+  check('isIdentical rejects null input', isIdentical(null, null) === false)
+
+  const protoA = plainContact({
+    id: 'proto-a',
+    fn: '__proto__',
+    custom: [{ id: 'x1', key: 'X-__proto__', value: 'one' }],
+    unknownLines: ['CATEGORIES:__proto__', 'PRODID:__proto__', 'X-__PROTO__:two'],
+  })
+  const protoB = plainContact({
+    id: 'proto-b',
+    fn: '__proto__',
+    custom: [{ id: 'x2', key: 'X-__PROTO__', value: 'two' }],
+    unknownLines: ['CATEGORIES:__proto__', 'REV:__proto__'],
+  })
+  const protoGroups = findDuplicateGroups([protoA, protoB], { matchNameOnly: true })
+  const protoMerged = buildMerge([protoA, protoB], protoA.id, {})
+  check('a __proto__ name does not break duplicate finding', protoGroups.length === 1)
+  check(
+    'a __proto__ group and property do not pollute Object.prototype',
+    Object.prototype.polluted === undefined && Object.getPrototypeOf({}) === Object.prototype
+  )
+  check('a __proto__ custom field survives the merge', protoMerged.custom.some((item) => item.key.toLowerCase() === 'x-__proto__'))
+  check('a __proto__ group survives the merge', getCategories(protoMerged).includes('__proto__'))
+  check('a __proto__ property line survives the merge', protoMerged.unknownLines.includes('PRODID:__proto__'))
+
+  const huge = 'A'.repeat(1000000)
+  const hugeA = plainContact({ id: 'huge-a', fn: 'Huge', note: huge })
+  const hugeB = plainContact({ id: 'huge-b', fn: 'Huge', note: huge })
+  const hugeStart = Date.now()
+  const hugeIdentical = isIdentical(hugeA, hugeB)
+  check('a 1 MB value is handled without throwing', hugeIdentical === true)
+  check('a 1 MB value is handled in under 2 seconds', Date.now() - hugeStart < 2000)
+
+  const odd = 'Zoë 😀 \u0000 \u202E "quote" \\ ; ,'
+  const oddA = plainContact({ id: 'odd-a', fn: 'Odd', note: odd, custom: [{ id: 'x', key: 'X-ODD', value: odd }] })
+  const oddB = plainContact({ id: 'odd-b', fn: 'Odd', note: odd, custom: [{ id: 'x2', key: 'X-ODD', value: odd }] })
+  const oddMerged = buildMerge([oddA, oddB], oddA.id, {})
+  check('odd characters survive a merge', oddMerged.note === odd && oddMerged.custom[0]?.value === odd)
+  check('odd characters survive export and re-parse', parseVCardFile(serializeVCardFile([oddMerged])).contacts[0]?.note === odd)
+
+  const many = []
+  for (let i = 0; i < 5000; i++) {
+    many.push(
+      plainContact({
+        id: `speed-${i}`,
+        fn: `Speed Person ${i}`,
+        n: { family: `Person${i}`, given: 'Speed', additional: '', prefix: '', suffix: '' },
+        email: [{ id: `e-${i}`, type: 'WORK', value: `speed${i}@example.com` }],
+        tel: [{ id: `t-${i}`, type: 'CELL', value: `+1 555 ${String(1000 + i).padStart(4, '0')}` }],
+      })
+    )
+  }
+  for (let i = 0; i < 10; i++) {
+    many.push(
+      plainContact({
+        id: `speed-dup-${i}`,
+        fn: `Speed Person ${i}`,
+        n: { family: `Person${i}`, given: 'Speed', additional: '', prefix: '', suffix: '' },
+        email: [{ id: `ed-${i}`, type: 'WORK', value: `speed${i}@example.com` }],
+        tel: [{ id: `td-${i}`, type: 'CELL', value: `+1 555 ${String(1000 + i).padStart(4, '0')}` }],
+      })
+    )
+  }
+  const speedStart = Date.now()
+  const speedGroups = findDuplicateGroups(many)
+  const speedMs = Date.now() - speedStart
+  check('5000 contacts are checked in under 2 seconds', speedMs < 2000)
+  check('the 5000-contact run finds the ten duplicate pairs', speedGroups.length === 10)
+}
+
+console.log('\n== build hardening: CSP source checks ==')
+{
+  const viteConfig = readFileSync(new URL('../vite.config.js', import.meta.url), 'utf8')
+  const sourceIndex = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+  check(
+    'vite config injects the CSP only for builds',
+    viteConfig.includes('transformIndexHtml') && viteConfig.includes("apply: 'build'")
+  )
+  check(
+    'vite config contains the required CSP policy',
+    viteConfig.includes("default-src 'none'") &&
+      viteConfig.includes("script-src 'self'") &&
+      viteConfig.includes("style-src 'self' 'unsafe-inline'") &&
+      viteConfig.includes("img-src 'self' data: blob:") &&
+      viteConfig.includes("font-src 'self'") &&
+      viteConfig.includes("connect-src 'self'") &&
+      viteConfig.includes("object-src 'none'") &&
+      viteConfig.includes("base-uri 'none'") &&
+      viteConfig.includes("form-action 'none'")
+  )
+  check('the source index.html does not carry the build-only CSP', !sourceIndex.includes('Content-Security-Policy'))
 }
 
 console.log('\n== settings persistence ==')

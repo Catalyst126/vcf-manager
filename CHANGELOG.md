@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.11.0
+
+- The file-actions menu now has **Find duplicates (N groups)**, which opens a dialog that groups duplicate contacts inside that one file.
+- Matching reuses the Compare rules exactly: same UID, same email, or same name **and** phone. Different UIDs never match, empty values never match, and name-only pairs stay hidden unless you tick the opt-in box.
+- A group is a connected set of matches. When not every contact matches every other contact directly, the dialog warns that the group is chained and asks you to check it carefully.
+- Pick which contact to keep, review a field-by-field diff against every other copy, and choose the value to keep for conflicting single fields. Notes can also be joined with **Keep both**.
+- **Merge** unions phones, emails, URLs, addresses, custom fields, and CATEGORIES; keeps the primary's UID, REV, PRODID, id, and original-source snapshot; never adds a second UID; and marks the result edited. **Delete the other copies** keeps one contact untouched. **Not duplicates** hides a group for this session.
+- **Merge all identical duplicates (N groups)** performs every fully identical group in one atomic update. All changes stay in memory until you export; the original file on disk is never modified.
+- Added `examples/duplicates.vcf` covering exact copies, shared email, name-and-phone, note conflicts, a chained group, different UIDs, empty names, and the name-only opt-in pair.
+- Production builds now inject a Content-Security-Policy meta tag into `dist/index.html` only; the dev server and source `index.html` are unchanged.
+
 ## v0.10.0
 
 - Contacts can carry multiple groups through vCard `CATEGORIES`, shown as small badges on each row.

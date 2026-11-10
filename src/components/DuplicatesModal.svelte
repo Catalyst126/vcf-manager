@@ -1,0 +1,644 @@
+<script>
+  import { mergeContacts, mergeDuplicateGroups, removeDuplicateCopies } from '../lib/file-state.js'
+  import {
+    buildMerge,
+    countFilledFields,
+    findDuplicateGroups,
+    findMergeConflicts,
+    getIdenticalMergePlan,
+    NOTE_KEEP_BOTH,
+  } from '../lib/duplicates.js'
+  import { MATCH_REASON_LABELS } from '../lib/compare.js'
+  import ContactDiff from './ContactDiff.svelte'
+
+  export let file
+  export let onClose = () => {}
+
+  let matchNameOnly = false
+  let hiddenGroupIds = new Set()
+  let primaryOverrides = new Map()
+  let choiceOverrides = new Map()
+  let confirmation = null
+  let message = ''
+
+  function safeGroups(contacts, nameOnly) {
+    try {
+      return findDuplicateGroups(contacts, { matchNameOnly: nameOnly })
+    } catch {
+      return []
+    }
+  }
+
+  $: allGroups = safeGroups(file?.contacts, matchNameOnly)
+  $: groups = allGroups.filter((group) => !hiddenGroupIds.has(group.id))
+
+  $: resolvedPrimaryIds = new Map(
+    groups.map((group) => {
+      const chosen = primaryOverrides.get(group.id)
+      return [group.id, chosen && group.contactIds.includes(chosen) ? chosen : group.primaryId]
+    })
+  )
+
+  $: keepContacts = new Map(
+    groups.map((group) => [
+      group.id,
+      group.contacts.find((contact) => contact.id === resolvedPrimaryIds.get(group.id)) ?? group.contacts[0],
+    ])
+  )
+
+  $: otherContactsByGroup = new Map(
+    groups.map((group) => {
+      const keep = keepContacts.get(group.id)
+      return [group.id, group.contacts.filter((contact) => contact !== keep)]
+    })
+  )
+
+  $: conflictsByGroup = new Map(
+    groups.map((group) => {
+      let conflicts = []
+      try {
+        conflicts = findMergeConflicts(group.contacts, resolvedPrimaryIds.get(group.id))
+      } catch {
+        conflicts = []
+      }
+      return [group.id, conflicts]
+    })
+  )
+
+  $: resolvedChoices = new Map(
+    groups.flatMap((group) => {
+      const groupChoices = choiceOverrides.get(group.id)
+      return (conflictsByGroup.get(group.id) ?? []).map((conflict) => {
+        const chosen = groupChoices?.get(conflict.field)
+        const valid = chosen === NOTE_KEEP_BOTH || conflict.options.some((option) => option.contactId === chosen)
+        return [`${group.id}|${conflict.field}`, valid ? chosen : conflict.defaultContactId]
+      })
+    })
+  )
+
+  $: identicalPlan = getIdenticalMergePlan(groups)
+
+  function contactLabel(contact) {
+    if (!contact) return 'Contact'
+    return contact.fn || contact.email?.[0]?.value || contact.tel?.[0]?.value || contact.id || 'Contact'
+  }
+
+  function reasonText(group) {
+    return (group.reasons ?? []).map((reason) => MATCH_REASON_LABELS[reason] ?? reason).join(' · ')
+  }
+
+  function setPrimary(group, contactId) {
+    const nextPrimary = new Map(primaryOverrides)
+    nextPrimary.set(group.id, contactId)
+    primaryOverrides = nextPrimary
+
+    const nextChoices = new Map(choiceOverrides)
+    nextChoices.delete(group.id)
+    choiceOverrides = nextChoices
+    confirmation = null
+    message = ''
+  }
+
+  function setChoice(group, field, value) {
+    const next = new Map(choiceOverrides)
+    const groupChoices = new Map(next.get(group.id) ?? [])
+    groupChoices.set(field, value)
+    next.set(group.id, groupChoices)
+    choiceOverrides = next
+  }
+
+  function toggleNameOnly(event) {
+    matchNameOnly = event.target.checked
+    primaryOverrides = new Map()
+    choiceOverrides = new Map()
+    confirmation = null
+    message = ''
+  }
+
+  function hideGroup(group) {
+    const next = new Set(hiddenGroupIds)
+    next.add(group.id)
+    hiddenGroupIds = next
+    confirmation = null
+    message = ''
+  }
+
+  function requestMerge(group) {
+    confirmation = {
+      kind: 'merge',
+      groupId: group.id,
+      primaryId: resolvedPrimaryIds.get(group.id),
+      choices: new Map(choiceOverrides.get(group.id) ?? []),
+      removedCount: group.contactIds.length - 1,
+    }
+    message = ''
+  }
+
+  function requestDelete(group) {
+    confirmation = {
+      kind: 'delete',
+      groupId: group.id,
+      primaryId: resolvedPrimaryIds.get(group.id),
+      removedCount: group.contactIds.length - 1,
+    }
+    message = ''
+  }
+
+  function requestBulk() {
+    confirmation = {
+      kind: 'bulk',
+      groupIds: identicalPlan.groups.map((group) => group.id),
+      removedCount: identicalPlan.removedCount,
+    }
+    message = ''
+  }
+
+  function cancelConfirmation() {
+    confirmation = null
+  }
+
+  function confirmAction() {
+    if (!confirmation) return
+    const action = confirmation
+    confirmation = null
+
+    try {
+      if (action.kind === 'merge') {
+        const group = allGroups.find((item) => item.id === action.groupId)
+        if (!group) {
+          message = 'Those contacts are no longer in the list.'
+          return
+        }
+        const merged = buildMerge(group.contacts, action.primaryId, action.choices)
+        if (!merged) {
+          message = 'Could not merge these contacts.'
+          return
+        }
+        const removedIds = group.contactIds.filter((id) => id !== action.primaryId)
+        const removed = mergeContacts(file.id, action.primaryId, merged, removedIds)
+        message =
+          removed > 0
+            ? `Merged the group and removed ${removed} contact${removed === 1 ? '' : 's'}. Export the file to save the change.`
+            : 'The contacts were not changed.'
+      } else if (action.kind === 'delete') {
+        const group = allGroups.find((item) => item.id === action.groupId)
+        if (!group) {
+          message = 'Those contacts are no longer in the list.'
+          return
+        }
+        const removedIds = group.contactIds.filter((id) => id !== action.primaryId)
+        const removed = removeDuplicateCopies(file.id, action.primaryId, removedIds)
+        message =
+          removed > 0
+            ? `Deleted ${removed} cop${removed === 1 ? 'y' : 'ies'}. Export the file to save the change.`
+            : 'The contacts were not changed.'
+      } else if (action.kind === 'bulk') {
+        const selectedGroups = allGroups.filter((group) => action.groupIds.includes(group.id))
+        const plan = getIdenticalMergePlan(selectedGroups)
+        const merges = plan.groups
+          .map((group) => ({
+            primaryId: group.primaryId,
+            mergedContact: buildMerge(group.contacts, group.primaryId, {}),
+            removedIds: group.contactIds.filter((id) => id !== group.primaryId),
+          }))
+          .filter((merge) => merge.mergedContact)
+        const removed = mergeDuplicateGroups(file.id, merges)
+        message =
+          removed > 0
+            ? `Merged ${merges.length} group${merges.length === 1 ? '' : 's'} and removed ${removed} contact${removed === 1 ? '' : 's'}. Export the file to save the change.`
+            : 'The contacts were not changed.'
+      }
+
+      primaryOverrides = new Map()
+      choiceOverrides = new Map()
+    } catch {
+      message = 'Could not change the contacts. Nothing was saved.'
+    }
+  }
+
+  function onKeydown(event) {
+    if (event.key !== 'Escape') return
+    if (confirmation) {
+      confirmation = null
+      return
+    }
+    onClose()
+  }
+
+  $: confirmationTitle =
+    confirmation?.kind === 'merge'
+      ? 'Merge this group?'
+      : confirmation?.kind === 'delete'
+        ? 'Delete the other copies?'
+        : 'Merge all identical duplicates?'
+
+  $: confirmationButton =
+    confirmation?.kind === 'merge'
+      ? 'Yes, merge'
+      : confirmation?.kind === 'delete'
+        ? 'Yes, delete'
+        : 'Yes, merge all'
+
+  $: confirmationDetail =
+    confirmation?.kind === 'bulk'
+      ? `This removes ${confirmation.removedCount} contact${confirmation.removedCount === 1 ? '' : 's'} from ${confirmation.groupIds.length} group${confirmation.groupIds.length === 1 ? '' : 's'}.`
+      : `This keeps one contact and removes ${confirmation?.removedCount ?? 0} other cop${confirmation?.removedCount === 1 ? 'y' : 'ies'} in this group.`
+</script>
+
+<svelte:window on:keydown={onKeydown} />
+
+<div class="backdrop" on:click={(event) => event.target === event.currentTarget && onClose()} role="presentation">
+  <div class="dialog" role="dialog" aria-label="Find duplicates" aria-modal="true" tabindex="-1">
+    <p class="title">Find duplicates</p>
+    <p class="summary">
+      {allGroups.length} group{allGroups.length === 1 ? '' : 's'} of duplicate contacts found.
+    </p>
+
+    <label class="name-only">
+      <input type="checkbox" checked={matchNameOnly} on:change={toggleNameOnly} />
+      <span>Also match contacts with the same name only (less certain)</span>
+    </label>
+
+    {#if message}
+      <div class="message" role="status">{message}</div>
+    {/if}
+
+    {#if confirmation}
+      <div class="confirm" role="alertdialog" aria-label={confirmationTitle}>
+        <p class="confirm-title">{confirmationTitle}</p>
+        <p class="confirm-detail">{confirmationDetail}</p>
+        <p class="confirm-warning">
+          The original file on disk does not change. The change is lost if you close the tab before you export.
+        </p>
+        <div class="actions">
+          <button class="ghost" on:click={cancelConfirmation}>Cancel</button>
+          <button class="primary" on:click={confirmAction}>{confirmationButton}</button>
+        </div>
+      </div>
+    {:else if groups.length === 0}
+      <p class="hint">No duplicate contacts found.</p>
+    {:else}
+      {#if identicalPlan.groups.length > 0}
+        <div class="bulk">
+          <button class="primary" on:click={requestBulk}>
+            Merge all identical duplicates ({identicalPlan.groups.length} groups)
+          </button>
+          <span class="hint">Removes {identicalPlan.removedCount} contacts.</span>
+        </div>
+      {/if}
+
+      {#each groups as group, index (group.id)}
+        <div class="group">
+          <div class="group-head">
+            <span class="group-title">Group {index + 1}</span>
+            <span class="reasons">Match: {reasonText(group)}</span>
+          </div>
+
+          {#if group.chained}
+            <div class="chain-warning">
+              ⚠ This group is chained: not every contact matches every other contact directly. Check carefully before merging.
+            </div>
+          {/if}
+
+          <div class="keep-list">
+            {#each group.contacts as contact (contact.id)}
+              <label class="keep-option">
+                <input
+                  type="radio"
+                  name={`keep-${group.id}`}
+                  value={contact.id}
+                  checked={resolvedPrimaryIds.get(group.id) === contact.id}
+                  on:change={() => setPrimary(group, contact.id)}
+                />
+                <span class="keep-name">{contactLabel(contact)}</span>
+                <span class="keep-count">{countFilledFields(contact)} filled fields</span>
+              </label>
+            {/each}
+          </div>
+
+          <div class="diffs">
+            {#each otherContactsByGroup.get(group.id) ?? [] as other (other.id)}
+              <ContactDiff
+                a={keepContacts.get(group.id)}
+                b={other}
+                labelA={`Keep: ${contactLabel(keepContacts.get(group.id))}`}
+                labelB={contactLabel(other)}
+              />
+            {/each}
+          </div>
+
+          {#if (conflictsByGroup.get(group.id) ?? []).length > 0}
+            <div class="conflicts">
+              <p class="section-label">Values to keep</p>
+              {#each conflictsByGroup.get(group.id) as conflict (conflict.field)}
+                <label class="conflict">
+                  <span class="conflict-label">{conflict.label}</span>
+                  <select
+                    value={resolvedChoices.get(`${group.id}|${conflict.field}`)}
+                    on:change={(event) => setChoice(group, conflict.field, event.target.value)}
+                  >
+                    {#each conflict.options as option (option.contactId)}
+                      <option value={option.contactId}>{option.display || '—'}</option>
+                    {/each}
+                    {#if conflict.allowKeepBoth}
+                      <option value={NOTE_KEEP_BOTH}>Keep both (joined by a blank line)</option>
+                    {/if}
+                  </select>
+                </label>
+              {/each}
+            </div>
+          {/if}
+
+          <div class="group-actions">
+            <button class="primary" on:click={() => requestMerge(group)}>Merge</button>
+            <button class="danger" on:click={() => requestDelete(group)}>Delete the other copies</button>
+            <button class="ghost" on:click={() => hideGroup(group)}>Not duplicates</button>
+          </div>
+        </div>
+      {/each}
+    {/if}
+
+    {#if !confirmation}
+      <div class="actions">
+        <button class="ghost" on:click={onClose}>Close</button>
+      </div>
+    {/if}
+  </div>
+</div>
+
+<style>
+  .backdrop {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, 0.45);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    z-index: 50;
+  }
+
+  .dialog {
+    background: var(--panel-raised);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
+    padding: 16px 18px;
+    width: 920px;
+    max-width: calc(100vw - 40px);
+    max-height: calc(100vh - 60px);
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .title {
+    margin: 0;
+    font-size: 14px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .summary {
+    margin: 0;
+    padding: 8px 10px;
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 13px;
+    color: var(--text);
+  }
+
+  .name-only {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+    cursor: pointer;
+  }
+
+  .name-only input {
+    margin-top: 2px;
+    accent-color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .message {
+    padding: 8px 10px;
+    background: var(--accent-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    font-size: 12.5px;
+    color: var(--text);
+  }
+
+  .bulk {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    padding: 8px 10px;
+    background: var(--panel);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+  }
+
+  .group {
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel);
+    padding: 10px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .group-head {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    gap: 10px;
+    flex-wrap: wrap;
+  }
+
+  .group-title {
+    font-size: 12.5px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .reasons {
+    font-size: 11.5px;
+    color: var(--text-faint);
+  }
+
+  .chain-warning {
+    padding: 6px 8px;
+    background: var(--warn-soft);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    color: var(--warn);
+    font-size: 12px;
+  }
+
+  .keep-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .keep-option {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    font-size: 12.5px;
+    color: var(--text);
+    cursor: pointer;
+  }
+
+  .keep-option input {
+    accent-color: var(--accent);
+    flex-shrink: 0;
+  }
+
+  .keep-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .keep-count {
+    color: var(--text-faint);
+    font-size: 11.5px;
+    flex-shrink: 0;
+  }
+
+  .diffs {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .conflicts {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    border-top: 1px solid var(--border-soft);
+    padding-top: 8px;
+  }
+
+  .section-label {
+    margin: 0;
+    font-size: 11px;
+    color: var(--text-faint);
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+  }
+
+  .conflict {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+
+  .conflict-label {
+    font-size: 11px;
+    color: var(--text-faint);
+  }
+
+  select {
+    background: var(--panel-raised);
+    border: 1px solid var(--border);
+    color: var(--text);
+    border-radius: var(--radius);
+    padding: 5px 8px;
+    font-family: inherit;
+    font-size: 12.5px;
+    width: 100%;
+  }
+
+  .group-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+
+  .confirm {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 10px;
+    border: 1px solid var(--warn);
+    border-radius: var(--radius);
+    background: var(--warn-soft);
+  }
+
+  .confirm-title {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    color: var(--text);
+  }
+
+  .confirm-detail,
+  .confirm-warning {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--text-muted);
+    line-height: 1.45;
+  }
+
+  .confirm-warning {
+    color: var(--warn);
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 12px;
+    color: var(--text-faint);
+  }
+
+  .actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 2px;
+  }
+
+  button {
+    border-radius: var(--radius);
+    padding: 6px 12px;
+    font-size: 12.5px;
+    border: 1px solid var(--border);
+  }
+
+  .ghost {
+    background: none;
+    color: var(--text-muted);
+  }
+
+  .ghost:hover {
+    color: var(--text);
+  }
+
+  .primary {
+    background: var(--accent);
+    color: #201405;
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+
+  .primary:hover:not(:disabled) {
+    background: var(--accent-strong);
+  }
+
+  .danger {
+    background: none;
+    color: var(--warn);
+  }
+
+  .danger:hover {
+    border-color: var(--warn);
+  }
+</style>

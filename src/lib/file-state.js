@@ -275,6 +275,168 @@ export function setGroupsForSelected(fileId, contactIds, mode, names) {
   return changed
 }
 
+/** Drop ids from one file's selection, keeping every other selection entry. */
+function removeIdsFromSelection(fileId, ids) {
+  if (!fileId || !ids || ids.size === 0) return
+  selection.update((current) => {
+    if (!current.has(fileId)) return current
+    const next = new Map(current)
+    const set = new Set(next.get(fileId) ?? [])
+    for (const id of ids) set.delete(id)
+    next.set(fileId, set)
+    return next
+  })
+}
+
+/**
+ * Replace one contact with an already-built merged contact and remove the
+ * other copies, in one atomic files.update. The merged contact always keeps
+ * the primary's id, gets the edited badge, and keeps the primary's original
+ * raw snapshot when the caller did not supply one. Removed ids are also
+ * dropped from the file's selection.
+ *
+ * Returns the number of contacts actually removed.
+ */
+export function mergeContacts(fileId, primaryId, mergedContact, removedIds) {
+  if (!fileId || !primaryId || !mergedContact) return 0
+
+  const removeSet = new Set(
+    (Array.isArray(removedIds) ? removedIds : []).filter((id) => id && id !== primaryId)
+  )
+  const file = get(files).find((f) => f.id === fileId)
+  const original = file?.contacts.find((c) => c.id === primaryId)
+  if (!file || !original) return 0
+
+  let removed = 0
+  files.update((current) =>
+    current.map((f) => {
+      if (f.id !== fileId) return f
+      const contacts = []
+      for (const contact of f.contacts) {
+        if (removeSet.has(contact.id)) {
+          removed++
+          continue
+        }
+        if (contact.id === primaryId) {
+          contacts.push({
+            ...mergedContact,
+            id: primaryId,
+            edited: true,
+            raw: mergedContact.raw ?? original.raw,
+          })
+        } else {
+          contacts.push(contact)
+        }
+      }
+      return { ...f, contacts }
+    })
+  )
+
+  if (removed > 0) removeIdsFromSelection(fileId, removeSet)
+  return removed
+}
+
+/**
+ * Delete duplicate copies while keeping one contact untouched. One atomic
+ * files.update; the kept contact is not marked edited. Removed ids are also
+ * dropped from the file's selection.
+ *
+ * Returns the number of contacts actually removed.
+ */
+export function removeDuplicateCopies(fileId, keepId, removeIds) {
+  if (!fileId || !keepId) return 0
+
+  const removeSet = new Set(
+    (Array.isArray(removeIds) ? removeIds : []).filter((id) => id && id !== keepId)
+  )
+  if (removeSet.size === 0) return 0
+
+  const file = get(files).find((f) => f.id === fileId)
+  if (!file || !file.contacts.some((c) => c.id === keepId)) return 0
+
+  let removed = 0
+  files.update((current) =>
+    current.map((f) => {
+      if (f.id !== fileId) return f
+      const contacts = f.contacts.filter((contact) => {
+        if (removeSet.has(contact.id)) {
+          removed++
+          return false
+        }
+        return true
+      })
+      return { ...f, contacts }
+    })
+  )
+
+  if (removed > 0) removeIdsFromSelection(fileId, removeSet)
+  return removed
+}
+
+/**
+ * Apply several independent duplicate-group merges in one atomic
+ * files.update (used by the bulk "merge all identical" button). Each plan is
+ * { primaryId, mergedContact, removedIds }. Returns the number of contacts
+ * actually removed.
+ */
+export function mergeDuplicateGroups(fileId, merges) {
+  if (!fileId || !Array.isArray(merges) || merges.length === 0) return 0
+
+  const plans = new Map()
+  for (const merge of merges) {
+    if (!merge || !merge.primaryId || !merge.mergedContact) continue
+    if (!plans.has(merge.primaryId)) plans.set(merge.primaryId, merge)
+  }
+  if (plans.size === 0) return 0
+
+  const file = get(files).find((f) => f.id === fileId)
+  if (!file) return 0
+
+  const existingIds = new Set(file.contacts.map((contact) => contact.id))
+  for (const primaryId of [...plans.keys()]) {
+    if (!existingIds.has(primaryId)) plans.delete(primaryId)
+  }
+  if (plans.size === 0) return 0
+
+  const removeSet = new Set()
+  for (const merge of plans.values()) {
+    for (const id of Array.isArray(merge.removedIds) ? merge.removedIds : []) {
+      if (id && id !== merge.primaryId && existingIds.has(id)) removeSet.add(id)
+    }
+  }
+  for (const primaryId of plans.keys()) removeSet.delete(primaryId)
+  if (removeSet.size === 0 && plans.size === 0) return 0
+
+  let removed = 0
+  files.update((current) =>
+    current.map((f) => {
+      if (f.id !== fileId) return f
+      const contacts = []
+      for (const contact of f.contacts) {
+        if (removeSet.has(contact.id)) {
+          removed++
+          continue
+        }
+        const plan = plans.get(contact.id)
+        if (plan) {
+          contacts.push({
+            ...plan.mergedContact,
+            id: contact.id,
+            edited: true,
+            raw: plan.mergedContact.raw ?? contact.raw,
+          })
+        } else {
+          contacts.push(contact)
+        }
+      }
+      return { ...f, contacts }
+    })
+  )
+
+  if (removed > 0) removeIdsFromSelection(fileId, removeSet)
+  return removed
+}
+
 /** fileId -> Set<contactId>. Per-file so selecting in one file's panel
  * doesn't affect another's, including in side-by-side layout. */
 export const selection = writable(new Map())

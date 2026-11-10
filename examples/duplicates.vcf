@@ -1,0 +1,129 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Exact Duplicate
+N:Duplicate;Exact;;;
+UID:dup-exact-1
+TEL;TYPE=CELL:+1 555 0101
+EMAIL;TYPE=HOME:exact.duplicate@example.com
+X-EXACT:kept
+PRODID:-//Example//Duplicate Fixture//EN
+REV:2024-01-01T00:00:00Z
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Exact Duplicate
+N:Duplicate;Exact;;;
+UID:dup-exact-1
+TEL;TYPE=CELL:+1 555 0101
+EMAIL;TYPE=HOME:exact.duplicate@example.com
+X-EXACT:kept
+PRODID:-//Example//Duplicate Fixture//EN
+REV:2024-01-01T00:00:00Z
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Email One
+N:One;Email;;;
+EMAIL;TYPE=WORK:shared.email@example.com
+TEL;TYPE=HOME:+1 555 0102
+ADR;TYPE=HOME:;;1 One St;Oneville;CA;90001;USA
+URL:https://example.com/one
+X-FROM:email-one
+CATEGORIES:Friends
+REV:2024-02-02T00:00:00Z
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Email Two
+N:Two;Email;;;
+EMAIL;TYPE=WORK:shared.email@example.com
+TEL;TYPE=CELL:+1 555 0103
+ADR;TYPE=WORK:;;2 Two St;Twoville;NY;10001;USA
+URL:https://example.com/two
+X-FROM:email-two
+CATEGORIES:Work
+REV:2024-03-03T00:00:00Z
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Phone Pair
+N:Pair;Phone;;;
+TEL;TYPE=CELL:+1 555 0202
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Phone Pair
+N:Pair;Phone;;;
+TEL;TYPE=CELL:+1 555 0202
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Name Only
+N:Only;Name;;;
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Name Only
+N:Only;Name;;;
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Different UID One
+N:One;Different;;;
+UID:dup-diff-uid-1
+EMAIL:different.uid@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Different UID Two
+N:Two;Different;;;
+UID:dup-diff-uid-2
+EMAIL:different.uid@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Note Conflict
+N:Conflict;Note;;;
+UID:dup-notes-1
+EMAIL:note.conflict@example.com
+NOTE:First note
+TEL:+1 555 0404
+X-NOTE-FROM:first
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Note Conflict
+N:Conflict;Note;;;
+UID:dup-notes-1
+EMAIL:note.conflict@example.com
+NOTE:Second note
+TEL:+1 555 0405
+X-NOTE-FROM:second
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Chain Alice
+N:Alice;Chain;;;
+EMAIL:chain.shared@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Chain Bob
+N:Bob;Chain;;;
+EMAIL:chain.shared@example.com
+TEL;TYPE=CELL:+1 555 0303
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Chain Bob
+N:Bob;Chain;;;
+TEL;TYPE=CELL:+1 555 0303
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+X-MARKER:empty-name
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+X-MARKER:empty-name
+END:VCARD

@@ -212,18 +212,25 @@ function parseContactBlock(lines, rawText) {
   }
 }
 
-/** True when a raw line is a CATEGORIES property, optionally written with a
- * property-group prefix (item1.CATEGORIES:) and/or parameters
- * (CATEGORIES;TYPE=...:). The property name is matched case-insensitively. */
-export function isCategoriesLine(line) {
+/** The uppercase property name of a raw vCard line, or '' for a line with no
+ * colon. Handles parameters (BDAY;VALUE=date:) and a property-group prefix
+ * (item1.CATEGORIES:), both of which real exports contain. */
+export function getPropertyName(line) {
   const text = String(line ?? '')
   const colon = text.indexOf(':')
-  if (colon === -1) return false
+  if (colon === -1) return ''
   const left = text.slice(0, colon)
   const semi = left.indexOf(';')
   const namePart = semi === -1 ? left : left.slice(0, semi)
   const name = namePart.slice(namePart.lastIndexOf('.') + 1).trim()
-  return name.toUpperCase() === 'CATEGORIES'
+  return name.toUpperCase()
+}
+
+/** True when a raw line is a CATEGORIES property, optionally written with a
+ * property-group prefix (item1.CATEGORIES:) and/or parameters
+ * (CATEGORIES;TYPE=...:). The property name is matched case-insensitively. */
+export function isCategoriesLine(line) {
+  return getPropertyName(line) === 'CATEGORIES'
 }
 
 /** Parse one CATEGORIES line into its unescaped group names. The values are

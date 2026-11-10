@@ -5,6 +5,7 @@
   import ContactRow from './ContactRow.svelte'
   import BatchEditModal from './BatchEditModal.svelte'
   import GroupEditModal from './GroupEditModal.svelte'
+  import DuplicatesModal from './DuplicatesModal.svelte'
   import {
     closeFile,
     DRAG_GROUP,
@@ -22,6 +23,7 @@
     setGroupsForSelected,
   } from '../lib/file-state.js'
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
+  import { findDuplicateGroups } from '../lib/duplicates.js'
   import { settings } from '../lib/settings.js'
   import { serializeVCardFile } from '../lib/vcard-writer.js'
   import { downloadTextFile } from '../lib/download.js'
@@ -41,6 +43,8 @@
   let groupFilter = ''
   let groupEditOpen = false
   let ungroupedEditOpen = false
+  let duplicatesOpen = false
+  let duplicateGroupsCount = 0
 
   function exportFile() {
     downloadTextFile(file.name, serializeVCardFile(file.contacts))
@@ -58,6 +62,8 @@
     groupFilter = ''
     groupEditOpen = false
     ungroupedEditOpen = false
+    duplicatesOpen = false
+    duplicateGroupsCount = 0
   }
   $: if (
     groupFilter &&
@@ -154,6 +160,22 @@
     ungroupedEditOpen = true
   }
 
+  function toggleActionsMenu() {
+    if (!uidMenuOpen) {
+      try {
+        duplicateGroupsCount = findDuplicateGroups(file.contacts).length
+      } catch {
+        duplicateGroupsCount = 0
+      }
+    }
+    uidMenuOpen = !uidMenuOpen
+  }
+
+  function openDuplicates() {
+    uidMenuOpen = false
+    duplicatesOpen = true
+  }
+
   onMount(() => {
     sortable = Sortable.create(listEl, {
       group: { name: DRAG_GROUP, pull: 'clone', put: true },
@@ -232,8 +254,8 @@
         bind:this={uidMenuBtn}
         class="menu-btn"
         class:active={uidMenuOpen}
-        on:click={() => (uidMenuOpen = !uidMenuOpen)}
-        disabled={missingUidCount === 0 && ungroupedCount === 0}
+        on:click={toggleActionsMenu}
+        disabled={file.contacts.length < 2 && missingUidCount === 0 && ungroupedCount === 0}
         aria-label="File actions"
         aria-haspopup="menu"
         aria-expanded={uidMenuOpen}
@@ -243,6 +265,9 @@
 
       {#if uidMenuOpen}
         <div class="menu" role="menu">
+          <button class="menu-item" role="menuitem" on:click={openDuplicates}>
+            Find duplicates ({duplicateGroupsCount} groups)
+          </button>
           {#if missingUidCount > 0}
             <button class="menu-item" role="menuitem" on:click={doAddMissingUids}>
               Add missing UIDs ({missingUidCount})
@@ -307,6 +332,10 @@
       onApply={applyUngroupedGroup}
       onCancel={() => (ungroupedEditOpen = false)}
     />
+  {/if}
+
+  {#if duplicatesOpen}
+    <DuplicatesModal file={file} onClose={() => (duplicatesOpen = false)} />
   {/if}
 
   <div class="list" bind:this={listEl} data-file-id={file.id}>

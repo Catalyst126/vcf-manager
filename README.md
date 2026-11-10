@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.10.0
+# Local vCard Manager — v0.11.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -13,11 +13,11 @@ npm.cmd run start
 
 `start` builds the app and serves `dist/` with Vite preview at **http://127.0.0.1:4173**. The server binds to `127.0.0.1` only, so no other device on your network can connect, and `strictPort` makes it fail instead of silently choosing another port. On Windows you can also double-click `start.cmd` in the project folder.
 
-For iterative development, `npm.cmd run dev` still starts the Vite dev server. Run `npm.cmd run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store).
+For iterative development, `npm.cmd run dev` still starts the Vite dev server. Run `npm.cmd run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store, duplicate matching/merge).
 
 Don't double-click `dist/index.html` directly: the app is loaded as ES modules and browsers block those over `file://`. No network access is required at all — open the page, then disconnect from the internet or check DevTools → Network; every request is local and nothing goes out.
 
-A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away. `examples/no-uid.vcf` is a three-card file with no `UID` lines, useful for trying the v0.8.0 repair flow. `examples/compare-alpha.vcf`, `compare-beta.vcf`, and `compare-gamma.vcf` are a ready-made trio for the compare feature.
+A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away. `examples/no-uid.vcf` is a three-card file with no `UID` lines, useful for trying the v0.8.0 repair flow. `examples/compare-alpha.vcf`, `compare-beta.vcf`, and `compare-gamma.vcf` are a ready-made trio for the compare feature. `examples/duplicates.vcf` exercises the v0.11.0 duplicate finder: exact copies, shared emails, name-and-phone pairs, a note conflict, a chained three-card group, and cards that must never match (different UIDs, empty names, and a name-only pair that stays hidden until you opt in).
 
 See **ARCHITECTURE.md** for the internal contact data model, module map, and
 an honest list of where this build deviates from the original spec and why
@@ -39,6 +39,7 @@ src/
     file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, group ops, edits, missing-UID repair, file creation
     contact-identity.js # shared "same contact" rules: UID/email/phone/name normalization and matching
     compare.js          # pure file-cleanup and contact-comparison logic
+    duplicates.js       # pure duplicate grouping, conflict detection, and merge building for one file
     categories.js       # pure CATEGORIES group logic: add/remove/replace, dedupe, counts
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
@@ -52,6 +53,7 @@ src/
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
     BatchEditModal.svelte # set one field across every selected contact
     GroupEditModal.svelte # add/remove/replace groups across a selection
+    DuplicatesModal.svelte # find, compare, merge, or delete duplicate contacts in one file
     CompareModal.svelte # tabbed Compare dialog: cleanup + contact comparison
     ContactCompare.svelte # two-file contact comparison: matched/only lists, filter
     ContactDiff.svelte  # field-by-field table for one contact (or one side only)
@@ -66,4 +68,5 @@ examples/
   compare-beta.vcf     # two contacts also present in compare-alpha.vcf
   compare-gamma.vcf    # two contacts also present in compare-alpha.vcf
   groups.vcf           # CATEGORIES fixture: ungrouped, single/many, escaped comma, prefix, duplicates
+  duplicates.vcf       # duplicate-finder fixture: UID/email/phone/note/chained cases plus non-matches
 ```
