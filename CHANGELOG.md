@@ -1,5 +1,14 @@
 # Changelog
 
+## v0.14.0
+
+- The batch bar now has **Export selected (N)**. It downloads a vCard 3.0 file containing only the checked contacts, in the file list's order — not the order they were selected.
+- **N** includes every selected contact, even ones the current text or group filter hides. The button's tooltip says so: **Includes selected contacts hidden by the filter.**
+- The download is named `<file name without .vcf> (selected N).vcf`. Path separators, control characters and Windows-forbidden characters are replaced, reserved device names are avoided, and the name is length-limited.
+- The selected export reuses the existing writer and download helper, so it keeps the same forced `VERSION:3.0`, escaping, folding and `unknownLines` passthrough as the full export.
+- This is a partial copy, not a save: it does not change file state, `savedRevision`, dirty state, undo/redo history, or the selection. An empty selection starts no download.
+- Added `npm run verify` checks for selection/order/count, filter-hidden contacts, re-parsing the output, unchanged state/dirty/history/selection, empty selections, filename sanitization, and bad input including empty input, 5000 contacts, odd characters, a 1 MB name, and `__proto__` group/property names.
+
 ## v0.13.0
 
 - **Undo and redo every change**: open, new file, close, edit, copy, move, remove, batch field, group add/remove/replace, add-group-to-ungrouped, missing-UID repair, Compare cleanup creation, merge, duplicate deletion, and bulk duplicate merge.

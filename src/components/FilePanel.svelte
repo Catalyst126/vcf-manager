@@ -27,7 +27,8 @@
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { findDuplicateGroups } from '../lib/duplicates.js'
   import { settings } from '../lib/settings.js'
-  import { exportOpenFile } from '../lib/export-file.js'
+  import { exportOpenFile, exportSelectedContacts } from '../lib/export-file.js'
+  import { buildSelectedExport } from '../lib/export-selected.js'
 
   export let file
   export let showHeader = false
@@ -49,6 +50,10 @@
 
   function exportFile() {
     exportOpenFile(file)
+  }
+
+  function exportSelected() {
+    exportSelectedContacts(file, sel)
   }
 
   $: dirty = isDirty(file)
@@ -120,7 +125,8 @@
 
   $: sel = $selection.get(file.id) ?? new Set()
   $: selectedIds = [...sel]
-  $: selectedContacts = file.contacts.filter((c) => sel.has(c.id))
+  $: selectedExport = buildSelectedExport(file, sel)
+  $: selectedContacts = selectedExport.contacts
   $: allVisibleSelected = visible.length > 0 && visible.every((c) => sel.has(c.id))
   $: otherFiles = $files.filter((f) => f.id !== file.id)
 
@@ -310,6 +316,14 @@
 
       <button class="batch-btn" on:click={() => (batchEditOpen = true)}>Edit field…</button>
       <button class="batch-btn" on:click={() => (groupEditOpen = true)}>Groups…</button>
+      <button
+        class="batch-btn"
+        title="Includes selected contacts hidden by the filter."
+        disabled={!selectedExport.canExport}
+        on:click={exportSelected}
+      >
+        Export selected ({selectedExport.count})
+      </button>
       <button class="batch-btn ghost" on:click={() => clearSelection(file.id)}>Clear</button>
     </div>
   {/if}

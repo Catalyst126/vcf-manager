@@ -127,6 +127,12 @@ src/
     export-file.js    exportOpenFile(): serialize + start the download +
                        mark the file exported. Shared by the panel button and
                        the close dialog so there is one export path.
+                       exportSelectedContacts(): the partial-copy action; it
+                       serializes only the selected contacts and never marks
+                       the file exported.
+    export-selected.js  Pure selected-export helpers: file-order subset by
+                       selection id, the safe "<base> (selected N).vcf" name,
+                       and the shared plan used by the button and the action.
     id.js             Shared id generator.
   components/
     Toolbar.svelte      Open/New-file buttons, file chips (dirty dot), layout
@@ -150,8 +156,9 @@ src/
     ContactDiff.svelte  Field-by-field diff table for one pair (or one contact
                         against a missing side).
     FilePanel.svelte    Per-file list: text + group filters, selection bar,
-                         export button, file-actions menu, group operations, and
-                         the SortableJS instance (drag source + drop target).
+                         full and selected-only export buttons, file-actions
+                         menu, group operations, and the SortableJS instance
+                         (drag source + drop target).
     ContactRow.svelte   One contact: checkbox, drag handle, group badges,
                          expand/collapse, read-only detail grid OR
                          <ContactEditor>, raw-source toggle.
@@ -237,6 +244,12 @@ always go through one of these functions:
 `requestDrop` / `resolveDrop` · `markExported` ·
 `requestCloseFile` / `cancelClose` / `confirmClose` · `undo` / `redo`
 
+Read-only export is the exception to that mutation list:
+`exportSelectedContacts(file, selectedIds)` builds the selected subset in file
+order, downloads it as `<base> (selected N).vcf`, and never calls `commit`,
+`markExported`, or `clearSelection`. It therefore leaves files, revisions,
+history, dirty state and selection untouched.
+
 **Every operation that changes files must use the shared history helper and be
 listed in `MUTATING_OPERATIONS`.** The registry lives in `file-state.js`;
 `npm run verify` fails when an exported mutating function is missing from it,
@@ -272,7 +285,8 @@ is a derived store with the ids of the open files where that is true:
   then calls `markExported(fileId)`, which sets `savedRevision = revision`.
   The browser cannot confirm that a download finished, so **"saved" means
   "the export was started"**, not "the file reached the disk".
-- Export of selected contacts (planned v0.14.0) must not change savedRevision.
+- Export of selected contacts (v0.14.0) does not change savedRevision. It is a
+  partial copy, not a save of the open file.
 
 The UI shows a dot on a dirty file's toolbar chip (tooltip "Unsaved changes")
 and an "Unsaved changes" label beside its Export button. `requestCloseFile()`
@@ -560,7 +574,8 @@ editing, v0.6.0 selection + batch ops, v0.7.0 new-file creation + the
 writer/export, v0.8.0 missing-UID detection + repair, v0.9.0 file cleanup
 comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison, v0.10.0
 group management via CATEGORIES, v0.11.0 duplicate finder + merge, v0.12.0
-unsaved-changes warning (revision tokens + close/leave guards). There was
+unsaved-changes warning (revision tokens + close/leave guards), v0.13.0
+undo/redo, v0.14.0 selected-contact export. There was
 no dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.

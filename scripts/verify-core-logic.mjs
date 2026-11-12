@@ -1396,6 +1396,242 @@ console.log('\n== unsaved changes: revision tokens and the close dialog ==')
   )
 }
 
+console.log('\n== export selected contacts ==')
+{
+  // Last section that touches the files store before the history checks, so
+  // reset it first. The download stubs from the unsaved-changes section are
+  // replaced with ones that capture the selected export too.
+  files.set([])
+  selection.set(new Map())
+  history.clear()
+
+  const { buildSelectedExport, getSelectedContacts, selectedExportFileName } = await import(
+    '../src/lib/export-selected.js'
+  )
+  const { exportSelectedContacts } = await import('../src/lib/export-file.js')
+
+  let lastDownload = null
+  global.URL = {
+    createObjectURL: (blob) => {
+      lastDownload = { text: blob.text, name: '' }
+      return 'blob:test'
+    },
+    revokeObjectURL: () => {},
+  }
+  global.Blob = class {
+    constructor(parts) {
+      this.text = String(parts[0])
+    }
+  }
+  global.document = {
+    createElement: () => ({
+      set download(value) {
+        lastDownload.name = value
+      },
+      click() {},
+    }),
+    body: { appendChild() {}, removeChild() {} },
+  }
+
+  const openClean = async (name, text) => {
+    await loadFiles([new FakeFile(name, text)])
+    return get(files).find((f) => f.name === name)
+  }
+
+  const text =
+    vcard('Alpha') +
+    vcard('Beta', 'BDAY:1990-01-01\n') +
+    vcard('Gamma') +
+    vcard('Delta', 'X-CUSTOM:keep\n') +
+    vcard('Epsilon')
+  const file = await openClean('Team list.vcf', text)
+  const byName = new Map(file.contacts.map((c) => [c.fn, c]))
+  const selectedNames = ['Delta', 'Alpha', 'Beta']
+  setManySelected(
+    file.id,
+    selectedNames.map((name) => byName.get(name).id),
+    true
+  )
+  const sel = get(selection).get(file.id)
+
+  // The panel's text filter would show only Alpha; Beta and Delta stay
+  // selected even though the filter hides them.
+  const visible = file.contacts.filter((c) => c.fn.toLowerCase().includes('alpha'))
+  check('a filter hides two selected contacts', visible.length, 1)
+  check('the hidden selected contacts are still in the selection', sel.has(byName.get('Beta').id) && sel.has(byName.get('Delta').id), true)
+
+  const plan = buildSelectedExport(file, sel)
+  check('selected export count includes filter-hidden contacts', plan.count, 3)
+  check('selected export canExport is true', plan.canExport, true)
+  check('selected export keeps file order, not selection order', plan.contacts.map((c) => c.fn).join(','), 'Alpha,Beta,Delta')
+  check('selected export file name includes the selected count', plan.fileName, 'Team list (selected 3).vcf')
+
+  const beforeFiles = get(files)
+  const beforeState = JSON.stringify(beforeFiles)
+  const beforeSelection = [...get(selection).get(file.id)].join(',')
+  const beforeLabels = JSON.stringify(history.labels())
+  const beforeSavedRevision = file.savedRevision
+  const beforeRevision = file.revision
+  const beforeDirty = isDirty(file)
+
+  lastDownload = null
+  const started = exportSelectedContacts(file, sel)
+  const parsed = parseVCardFile(lastDownload.text).contacts
+
+  check('selected export reports that it started a download', started, true)
+  check('selected export downloads under the selected file name', lastDownload.name, 'Team list (selected 3).vcf')
+  check('selected export writes exactly the selected cards', parsed.length, 3)
+  check('selected export re-parses in file order', parsed.map((c) => c.fn).join(','), 'Alpha,Beta,Delta')
+  check('selected export omits unselected contacts', parsed.some((c) => c.fn === 'Gamma' || c.fn === 'Epsilon'), false)
+  check('selected export is vCard 3.0', lastDownload.text.includes('VERSION:3.0') && !lastDownload.text.includes('VERSION:2.1'), true)
+  check(
+    'selected export re-emits unknown lines',
+    lastDownload.text.includes('BDAY:1990-01-01') && lastDownload.text.includes('X-CUSTOM:keep'),
+    true
+  )
+  check(
+    'selected export re-parses to the same contacts as the source',
+    plan.contacts.every((contact, i) => isIdentical(contact, parsed[i])),
+    true
+  )
+
+  check('selected export leaves the files store deep-equal', JSON.stringify(get(files)), beforeState)
+  check('selected export leaves the files store reference unchanged', get(files) === beforeFiles, true)
+  check('selected export leaves selection unchanged', [...get(selection).get(file.id)].join(','), beforeSelection)
+  check('selected export leaves history unchanged', JSON.stringify(history.labels()), beforeLabels)
+  check('selected export leaves dirty state unchanged', isDirty(get(files).find((f) => f.id === file.id)), beforeDirty)
+  check('selected export leaves savedRevision unchanged', get(files).find((f) => f.id === file.id).savedRevision, beforeSavedRevision)
+  check('selected export leaves revision unchanged', get(files).find((f) => f.id === file.id).revision, beforeRevision)
+
+  // A dirty file must stay dirty: this export is not a full-file save.
+  batchSetField(file.id, [byName.get('Gamma').id], 'org', 'Dirty Org')
+  const dirtyFile = get(files).find((f) => f.id === file.id)
+  const dirtyState = JSON.stringify(get(files))
+  const dirtyLabels = JSON.stringify(history.labels())
+  const dirtySavedRevision = dirtyFile.savedRevision
+  const dirtyRevision = dirtyFile.revision
+
+  lastDownload = null
+  check('selected export on a dirty file starts a download', exportSelectedContacts(dirtyFile, sel), true)
+  check('selected export does not make a dirty file clean', isDirty(get(files).find((f) => f.id === file.id)), true)
+  check(
+    'selected export on a dirty file leaves savedRevision unchanged',
+    get(files).find((f) => f.id === file.id).savedRevision,
+    dirtySavedRevision
+  )
+  check(
+    'selected export on a dirty file leaves revision unchanged',
+    get(files).find((f) => f.id === file.id).revision,
+    dirtyRevision
+  )
+  check('selected export on a dirty file leaves history unchanged', JSON.stringify(history.labels()), dirtyLabels)
+  check('selected export on a dirty file leaves state deep-equal', JSON.stringify(get(files)), dirtyState)
+  check(
+    'selected export on a dirty file leaves selection unchanged',
+    [...get(selection).get(file.id)].join(','),
+    beforeSelection
+  )
+
+  // Empty selection: the UI hides the batch bar and disables the button, and
+  // the action itself must not start a download.
+  lastDownload = null
+  check('empty selection does not export', exportSelectedContacts(file, []), false)
+  check('empty selection starts no download', lastDownload, null)
+  const emptyPlan = buildSelectedExport(file, [])
+  check('empty selection has count 0', emptyPlan.count, 0)
+  check('empty selection cannot export', emptyPlan.canExport, false)
+
+  // Bad input.
+  check('null contacts produce no selected contacts', getSelectedContacts(null, null).length, 0)
+  check('null selected ids produce no selected contacts', getSelectedContacts(file.contacts, null).length, 0)
+  check('null file builds no export', buildSelectedExport(null, null).canExport, false)
+  check('exportSelectedContacts tolerates a null file', exportSelectedContacts(null, null), false)
+
+  const pathName = selectedExportFileName('..\\evil/team?.vcf', 2)
+  check('selected export filename removes path separators', !/[\\/]/.test(pathName), true)
+  check('selected export filename removes Windows-forbidden characters', !/[<>:"|?*\u0000-\u001f\u007f]/.test(pathName), true)
+  check('selected export filename keeps the count suffix', pathName.endsWith(' (selected 2).vcf'), true)
+
+  const reservedName = selectedExportFileName('CON.vcf', 1)
+  check(
+    'selected export filename avoids reserved device names',
+    /^_(con|prn|aux|nul|com[1-9]|lpt[1-9]) \(selected 1\)\.vcf$/i.test(reservedName),
+    true
+  )
+
+  const reservedWithExtension = selectedExportFileName('CON.txt.vcf', 1)
+  check(
+    'selected export filename avoids reserved names with extensions',
+    /^_con\.txt \(selected 1\)\.vcf$/i.test(reservedWithExtension),
+    true
+  )
+
+  const longName = selectedExportFileName('a'.repeat(300) + '.vcf', 7)
+  check('selected export filename is limited to 120 characters', longName.length <= 120, true)
+  check('selected export filename keeps the .vcf extension', longName.endsWith('.vcf'), true)
+
+  const controlName = selectedExportFileName('bad\u0001name.vcf', 1)
+  check('selected export filename removes control characters', !/[\u0000-\u001f\u007f]/.test(controlName), true)
+
+  const hugeNameStart = Date.now()
+  const hugeName = selectedExportFileName('a'.repeat(1024 * 1024), 1)
+  check('selected export filename handles a 1 MB name', hugeName.length <= 120, true)
+  check('selected export filename handles a 1 MB name quickly', Date.now() - hugeNameStart < 2000, true)
+
+  const oddFile = await openClean('..\\evil/team?.vcf', vcard('Odd One'))
+  setManySelected(oddFile.id, [oddFile.contacts[0].id], true)
+  lastDownload = null
+  exportSelectedContacts(oddFile, get(selection).get(oddFile.id))
+  check(
+    'selected export sanitizes the downloaded file name',
+    !/[\\/]/.test(lastDownload.name) && lastDownload.name.endsWith(' (selected 1).vcf'),
+    true
+  )
+
+  const oddContactFile = await openClean('odd-selected.vcf', vcard('Odd <>&"\''))
+  setManySelected(oddContactFile.id, [oddContactFile.contacts[0].id], true)
+  lastDownload = null
+  exportSelectedContacts(oddContactFile, get(selection).get(oddContactFile.id))
+  check(
+    'odd characters survive selected export',
+    parseVCardFile(lastDownload.text).contacts[0].fn === 'Odd <>&"\'',
+    true
+  )
+
+  const protoFile = await openClean(
+    'proto-selected.vcf',
+    vcard('Proto Selected', 'CATEGORIES:__proto__\nX-__proto__:value\n__proto__:value\n')
+  )
+  setManySelected(protoFile.id, [protoFile.contacts[0].id], true)
+  lastDownload = null
+  check(
+    'a selected __proto__ contact exports',
+    exportSelectedContacts(protoFile, get(selection).get(protoFile.id)),
+    true
+  )
+  const protoParsed = parseVCardFile(lastDownload.text).contacts[0]
+  check('a selected __proto__ group survives', getCategories(protoParsed).includes('__proto__'), true)
+  check(
+    'a selected X-__proto__ custom field survives',
+    protoParsed.custom.some((c) => c.key === 'X-__proto__'),
+    true
+  )
+  check('a selected __proto__ unknown line survives', protoParsed.unknownLines.includes('__proto__:value'), true)
+  check('selected export does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+
+  const hugeText = Array.from({ length: 5000 }, (_, i) => vcard(`Huge Selected ${i}`)).join('')
+  const hugeFile = await openClean('huge-selected.vcf', hugeText)
+  const hugeIds = hugeFile.contacts.map((c) => c.id)
+  const hugeStart = Date.now()
+  const hugePlan = buildSelectedExport(hugeFile, hugeIds)
+  lastDownload = null
+  const hugeStarted = exportSelectedContacts(hugeFile, hugeIds)
+  check('selected export builds 5000 contacts', hugePlan.count, 5000)
+  check('5000 selected contacts export in under 2 seconds', Date.now() - hugeStart < 2000, true)
+  check('5000 selected contacts export starts a download', hugeStarted, true)
+  check('5000 selected contacts re-parse', parseVCardFile(lastDownload.text).contacts.length, 5000)
+}
+
 console.log('\n== history: stack behavior ==')
 {
   history.clear()

@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.13.0
+# Local vCard Manager — v0.14.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -13,7 +13,7 @@ npm.cmd run start
 
 `start` builds the app and serves `dist/` with Vite preview at **http://127.0.0.1:4173**. The server binds to `127.0.0.1` only, so no other device on your network can connect, and `strictPort` makes it fail instead of silently choosing another port. On Windows you can also double-click `start.cmd` in the project folder.
 
-For iterative development, `npm.cmd run dev` still starts the Vite dev server. Run `npm.cmd run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store, undo/redo, duplicate matching/merge).
+For iterative development, `npm.cmd run dev` still starts the Vite dev server. Run `npm.cmd run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store, undo/redo, duplicate matching/merge, selected export).
 
 Don't double-click `dist/index.html` directly: the app is loaded as ES modules and browsers block those over `file://`. No network access is required at all — open the page, then disconnect from the internet or check DevTools → Network; every request is local and nothing goes out.
 
@@ -47,6 +47,7 @@ src/
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
     export-file.js       # the one export path: serialize -> download -> mark the file saved
+    export-selected.js   # pure selected-contact subset + safe "… (selected N).vcf" name
     id.js              # shared id generator
   components/
     Toolbar.svelte      # open/new-file controls, file chips (with unsaved dot), layout toggle, undo/redo buttons, settings gear
