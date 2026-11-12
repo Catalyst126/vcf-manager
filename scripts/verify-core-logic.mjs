@@ -125,7 +125,13 @@ const {
   confirmClose,
   shouldWarnBeforeUnload,
   layoutMode,
+  activeFileId,
+  undo,
+  redo,
+  addGroupToUngrouped,
+  MUTATING_OPERATIONS,
 } = await import('../src/lib/file-state.js')
+const history = await import('../src/lib/history.js')
 const { exportOpenFile } = await import('../src/lib/export-file.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
 const { matchContacts, normalizeText, normalizePhone, normalizeEmail, getUid } = await import(
@@ -1386,6 +1392,579 @@ console.log('\n== unsaved changes: revision tokens and the close dialog ==')
   check(
     'a non-X __proto__ property is kept as an unknown line',
     protoParsed?.unknownLines.includes('__proto__:value'),
+    true
+  )
+}
+
+console.log('\n== history: stack behavior ==')
+{
+  history.clear()
+  check('an empty history cannot undo', history.canUndo(), false)
+  check('an empty history cannot redo', history.canRedo(), false)
+  check('empty labels are null', JSON.stringify(history.labels()), JSON.stringify({ undo: null, redo: null }))
+  check('undo with an empty stack returns null', history.undo([]), null)
+  check('redo with an empty stack returns null', history.redo([]), null)
+
+  history.push('one', { files: [1] })
+  history.push('two', { files: [2] })
+  check('canUndo is true after pushes', history.canUndo(), true)
+  check('labels report the top undo step', history.labels().undo, 'two')
+  const firstUndo = history.undo({ files: [3] })
+  check('undo returns the last pre-operation snapshot', firstUndo.snapshot.files[0], 2)
+  check('undo returns the operation label', firstUndo.label, 'two')
+  check('after undo, canRedo is true', history.canRedo(), true)
+  check('after undo, labels report the redo step', history.labels().redo, 'two')
+  const redoStep = history.redo({ files: [4] })
+  check('redo returns the state captured at undo time', redoStep.snapshot.files[0], 3)
+  check('redo reports the label', redoStep.label, 'two')
+
+  history.clear()
+  history.push('a', 1)
+  history.push('b', 2)
+  history.undo(3)
+  check('a new action after undo has a redo entry first', history.canRedo(), true)
+  history.push('c', 4)
+  check('a new action after undo clears the redo stack', history.canRedo(), false)
+  check('the new action is the top undo label', history.labels().undo, 'c')
+
+  history.clear()
+  for (let i = 0; i < 51; i++) history.push(`step ${i}`, { i })
+  let undoneCount = 0
+  let lastLabel = null
+  while (history.canUndo()) {
+    const step = history.undo({})
+    if (step) {
+      undoneCount++
+      lastLabel = step.label
+    }
+  }
+  check('history keeps at most 50 steps', undoneCount, 50)
+  check('history drops the oldest step', lastLabel, 'step 1')
+
+  history.clear()
+  check('clear empties the undo stack', history.canUndo(), false)
+  check('clear empties the redo stack', history.canRedo(), false)
+}
+
+console.log('\n== history: keyboard shortcuts and focus ==')
+{
+  const key = (over = {}) =>
+    history.historyShortcut({
+      key: 'z',
+      ctrlKey: false,
+      metaKey: false,
+      shiftKey: false,
+      tagName: 'BUTTON',
+      isContentEditable: false,
+      ...over,
+    })
+
+  check('Ctrl+Z is undo', key({ ctrlKey: true }), 'undo')
+  check('Ctrl+Shift+Z is redo', key({ ctrlKey: true, shiftKey: true }), 'redo')
+  check('Ctrl+Y is redo', key({ key: 'y', ctrlKey: true }), 'redo')
+  check('uppercase Ctrl+Z is undo', key({ key: 'Z', ctrlKey: true }), 'undo')
+  check('Ctrl+Y with Shift is not handled', key({ key: 'y', ctrlKey: true, shiftKey: true }), null)
+  check('a bare Z is not a shortcut', key({}), null)
+  check('Ctrl+Alt+Z is not handled', key({ ctrlKey: true, altKey: true }), null)
+  check('focus in an input keeps native text undo', key({ ctrlKey: true, tagName: 'INPUT' }), null)
+  check('focus in a textarea keeps native text undo', key({ ctrlKey: true, tagName: 'TEXTAREA' }), null)
+  check('focus in a select is ignored', key({ ctrlKey: true, tagName: 'SELECT' }), null)
+  check('focus in a contenteditable element is ignored', key({ ctrlKey: true, isContentEditable: true }), null)
+  check('focus on a button still allows undo', key({ ctrlKey: true, tagName: 'BUTTON' }), 'undo')
+}
+
+console.log('\n== history: undo and redo for every mutating operation ==')
+{
+  const fileStateModule = await import('../src/lib/file-state.js')
+
+  function resetHistoryStore() {
+    files.set([])
+    activeFileId.set(null)
+    selection.set(new Map())
+    history.clear()
+  }
+
+  function stateJson() {
+    return JSON.stringify(
+      get(files).map((f) => ({
+        id: f.id,
+        name: f.name,
+        size: f.size,
+        contacts: f.contacts,
+        warnings: f.warnings,
+        versionsSeen: f.versionsSeen,
+        revision: f.revision,
+      }))
+    )
+  }
+
+  async function setupHistoryFile(name, text) {
+    await loadFiles([new FakeFile(name, text)])
+    return get(files).find((f) => f.name === name)
+  }
+
+  const scenarios = [
+    {
+      name: 'loadFiles',
+      label: /^Open 1 file$/,
+      setup: async () => {},
+      run: async () => {
+        await loadFiles([new FakeFile('history-open.vcf', vcard('History Open'))])
+      },
+    },
+    {
+      name: 'createNewFile',
+      label: /^New file untitled\.vcf$/,
+      setup: async () => {},
+      run: () => createNewFile(),
+    },
+    {
+      name: 'closeFile',
+      label: /^Close history-close\.vcf$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-close.vcf',
+          vcard('Close One') + vcard('Close Two')
+        )
+        return { fileId: file.id }
+      },
+      run: ({ fileId }) => closeFile(fileId),
+    },
+    {
+      name: 'updateContact',
+      label: /^Edit contact$/,
+      setup: async () => {
+        const file = await setupHistoryFile('history-edit.vcf', vcard('Edit Me'))
+        return { fileId: file.id, contact: file.contacts[0] }
+      },
+      run: ({ fileId, contact }) =>
+        updateContact(fileId, contact.id, { ...contact, org: 'Changed', edited: true }),
+    },
+    {
+      name: 'batchRemove',
+      label: /^Remove 2 contacts$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-remove.vcf',
+          vcard('Remove One') + vcard('Remove Two') + vcard('Keep One')
+        )
+        return { fileId: file.id, ids: file.contacts.slice(0, 2).map((c) => c.id) }
+      },
+      run: ({ fileId, ids }) => batchRemove(fileId, ids),
+    },
+    {
+      name: 'batchCopyToFile',
+      label: /^Copy 1 contact to history-copy-target\.vcf$/,
+      setup: async () => {
+        const source = await setupHistoryFile('history-copy-source.vcf', vcard('Copy One'))
+        const target = await setupHistoryFile('history-copy-target.vcf', vcard('Copy Target'))
+        return { source, target }
+      },
+      run: ({ source, target }) => batchCopyToFile(source.id, [source.contacts[0].id], target.id),
+    },
+    {
+      name: 'batchMoveToFile',
+      label: /^Move 2 contacts to history-move-target\.vcf$/,
+      setup: async () => {
+        const source = await setupHistoryFile(
+          'history-move-source.vcf',
+          vcard('Move One') + vcard('Move Two')
+        )
+        const target = await setupHistoryFile('history-move-target.vcf', vcard('Move Target'))
+        return { source, target }
+      },
+      run: ({ source, target }) =>
+        batchMoveToFile(source.id, source.contacts.map((c) => c.id), target.id),
+    },
+    {
+      name: 'batchSetField',
+      label: /^Set Organization on 2 contacts$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-batch.vcf',
+          vcard('Batch One') + vcard('Batch Two')
+        )
+        return { fileId: file.id, ids: file.contacts.map((c) => c.id) }
+      },
+      run: ({ fileId, ids }) => batchSetField(fileId, ids, 'org', 'Batch Org'),
+    },
+    {
+      name: 'setGroupsForSelected',
+      label: /^Add group to 2 contacts$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-groups.vcf',
+          vcard('Group One') + vcard('Group Two')
+        )
+        return { fileId: file.id, ids: file.contacts.map((c) => c.id) }
+      },
+      run: ({ fileId, ids }) => setGroupsForSelected(fileId, ids, 'add', ['UndoTeam']),
+    },
+    {
+      name: 'addGroupToUngrouped',
+      label: /^Add group to 2 ungrouped contacts$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-ungrouped.vcf',
+          vcard('Ungrouped One') + vcard('Ungrouped Two') + vcard('Grouped', 'CATEGORIES:Existing\n')
+        )
+        return { fileId: file.id }
+      },
+      run: ({ fileId }) => addGroupToUngrouped(fileId, 'UndoTeam'),
+    },
+    {
+      name: 'addMissingUids',
+      label: /^Add missing UIDs to 2 contacts$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-uid.vcf',
+          vcard('No Uid One') + vcard('No Uid Two')
+        )
+        return { fileId: file.id }
+      },
+      run: ({ fileId }) => addMissingUids(fileId),
+    },
+    {
+      name: 'createFileFromContacts',
+      label: /^Create history-cleaned\.vcf$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-clean-source.vcf',
+          vcard('Clean One') + vcard('Clean Two')
+        )
+        return { contacts: file.contacts }
+      },
+      run: ({ contacts }) => createFileFromContacts('history-cleaned.vcf', contacts),
+    },
+    {
+      name: 'mergeContacts',
+      label: /^Merge 2 contacts$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-merge.vcf',
+          vcard('Merge One', 'EMAIL:merge@example.com\n') +
+            vcard('Merge Two', 'EMAIL:merge@example.com\n')
+        )
+        const [primary, other] = file.contacts
+        return { file, primary, other, merged: buildMerge(file.contacts, primary.id, {}) }
+      },
+      run: ({ file, primary, other, merged }) =>
+        mergeContacts(file.id, primary.id, merged, [other.id]),
+    },
+    {
+      name: 'removeDuplicateCopies',
+      label: /^Delete 1 duplicate copy$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-duplicate-delete.vcf',
+          vcard('Dup Keep', 'EMAIL:dup@example.com\n') +
+            vcard('Dup Remove', 'EMAIL:dup@example.com\n')
+        )
+        return { file, keep: file.contacts[0], remove: file.contacts[1] }
+      },
+      run: ({ file, keep, remove }) =>
+        removeDuplicateCopies(file.id, keep.id, [remove.id]),
+    },
+    {
+      name: 'mergeDuplicateGroups',
+      label: /^Merge 2 duplicate groups$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-duplicate-bulk.vcf',
+          vcard('Bulk A One', 'EMAIL:bulk-a@example.com\n') +
+            vcard('Bulk A Two', 'EMAIL:bulk-a@example.com\n') +
+            vcard('Bulk B One', 'EMAIL:bulk-b@example.com\n') +
+            vcard('Bulk B Two', 'EMAIL:bulk-b@example.com\n')
+        )
+        const groups = findDuplicateGroups(file.contacts)
+        const merges = groups.map((group) => ({
+          primaryId: group.primaryId,
+          mergedContact: buildMerge(group.contacts, group.primaryId, {}),
+          removedIds: group.contactIds.filter((id) => id !== group.primaryId),
+        }))
+        return { file, merges, groupCount: groups.length }
+      },
+      run: ({ file, merges }) => mergeDuplicateGroups(file.id, merges),
+    },
+  ]
+
+  const scenariosByName = new Map(scenarios.map((scenario) => [scenario.name, scenario]))
+  check(
+    'every registered operation has a test scenario',
+    MUTATING_OPERATIONS.every((name) => scenariosByName.has(name)),
+    true
+  )
+  check(
+    'every test scenario is registered',
+    scenarios.every((scenario) => MUTATING_OPERATIONS.includes(scenario.name)),
+    true
+  )
+  check(
+    'the registry has no duplicates',
+    new Set(MUTATING_OPERATIONS).size,
+    MUTATING_OPERATIONS.length
+  )
+
+  const nonMutatingExports = [
+    'isDirty',
+    'shouldWarnBeforeUnload',
+    'setActiveFile',
+    'markExported',
+    'requestCloseFile',
+    'cancelClose',
+    'confirmClose',
+    'countMissingUid',
+    'toggleSelect',
+    'setManySelected',
+    'clearSelection',
+    'requestDrop',
+    'resolveDrop',
+    'undo',
+    'redo',
+  ]
+  const exportedFunctions = Object.keys(fileStateModule).filter(
+    (name) => typeof fileStateModule[name] === 'function'
+  )
+  const unclassified = exportedFunctions.filter(
+    (name) => !MUTATING_OPERATIONS.includes(name) && !nonMutatingExports.includes(name)
+  )
+  check('every exported file-state function is classified', unclassified.join(',') || 'none', 'none')
+  check(
+    'every registered operation exists as an export',
+    MUTATING_OPERATIONS.every((name) => typeof fileStateModule[name] === 'function'),
+    true
+  )
+
+  for (const scenario of scenarios) {
+    resetHistoryStore()
+    const context = await scenario.setup()
+    history.clear()
+    const before = stateJson()
+    await scenario.run(context)
+    const after = stateJson()
+    const label = history.labels().undo
+
+    check(`${scenario.name}: one undo step is available`, history.canUndo(), true)
+    check(`${scenario.name}: the label names the action`, scenario.label.test(label ?? ''), true)
+    const undone = undo()
+    check(`${scenario.name}: undo reports the label`, undone?.label, label)
+    check(`${scenario.name}: undo restores the exact prior state`, stateJson(), before)
+    check(`${scenario.name}: undo consumes exactly one step`, history.canUndo(), false)
+    check(`${scenario.name}: redo is available`, history.canRedo(), true)
+    redo()
+    check(`${scenario.name}: redo restores the exact post-operation state`, stateJson(), after)
+  }
+}
+
+console.log('\n== history: memory sharing and speed ==')
+{
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+
+  const cards = []
+  for (let i = 0; i < 5000; i++) cards.push(vcard(`History Person ${i}`))
+  await loadFiles([new FakeFile('history-5000.vcf', cards.join(''))])
+  const file = get(files).find((f) => f.name === 'history-5000.vcf')
+  history.clear()
+
+  const beforeContacts = file.contacts
+  const editedIndex = 2500
+  const editedContact = beforeContacts[editedIndex]
+  const start = Date.now()
+  updateContact(file.id, editedContact.id, { ...editedContact, org: 'Undo Org', edited: true })
+  const afterEdit = get(files).find((f) => f.id === file.id)
+
+  check('an edit replaces exactly one contact object', afterEdit.contacts.filter((c, i) => c !== beforeContacts[i]).length, 1)
+  check(
+    'the other 4999 contacts stay the same objects',
+    afterEdit.contacts.every((c, i) => i === editedIndex || c === beforeContacts[i]),
+    true
+  )
+
+  undo()
+  const restored = get(files).find((f) => f.id === file.id)
+  check('undo returns the exact prior contacts array', restored.contacts, beforeContacts)
+  check('undo returns the exact prior edited contact object', restored.contacts[editedIndex], editedContact)
+  check('undo restores the edited field', restored.contacts[editedIndex].org, '')
+  check('undo of one edit in 5000 contacts is fast', Date.now() - start < 2000, true)
+
+  redo()
+  const redone = get(files).find((f) => f.id === file.id)
+  check('redo restores the edited field', redone.contacts[editedIndex].org, 'Undo Org')
+  check('redo keeps every untouched contact object', redone.contacts.every((c, i) => i === editedIndex || c === beforeContacts[i]), true)
+}
+
+console.log('\n== history: selection, active file and close restore ==')
+{
+  function reset() {
+    files.set([])
+    activeFileId.set(null)
+    selection.set(new Map())
+    history.clear()
+  }
+
+  async function open(name, text) {
+    await loadFiles([new FakeFile(name, text)])
+    return get(files).find((f) => f.name === name)
+  }
+
+  reset()
+  const selectFile = await open('history-selection.vcf', vcard('Sel A') + vcard('Sel B'))
+  history.clear()
+  const [selA, selB] = selectFile.contacts
+  toggleSelect(selectFile.id, selA.id)
+  toggleSelect(selectFile.id, selB.id)
+  batchRemove(selectFile.id, [selA.id])
+  check('the removed id is still selected before undo', get(selection).get(selectFile.id)?.has(selA.id), true)
+  undo()
+  check('undo keeps a selected id that exists again', get(selection).get(selectFile.id)?.has(selA.id), true)
+  check('undo keeps the other selected id', get(selection).get(selectFile.id)?.has(selB.id), true)
+  redo()
+  check('redo drops a selected id that no longer exists', get(selection).get(selectFile.id)?.has(selA.id), false)
+  check('redo keeps a selected id that still exists', get(selection).get(selectFile.id)?.has(selB.id), true)
+
+  reset()
+  await loadFiles([new FakeFile('history-active-first.vcf', vcard('Active First'))])
+  const firstFile = get(files)[0]
+  await loadFiles([new FakeFile('history-active-second.vcf', vcard('Active Second'))])
+  check('opening a second file keeps the first active', get(activeFileId), firstFile.id)
+  undo()
+  check('undoing the open removes the second file', get(files).some((f) => f.name === 'history-active-second.vcf'), false)
+  check('undoing the open keeps the active file valid', get(activeFileId), firstFile.id)
+  undo()
+  check('undoing the last open leaves no files', get(files).length, 0)
+  check('undoing the last open clears the active file', get(activeFileId), null)
+
+  reset()
+  const closeFileToRestore = await open(
+    'history-close-restore.vcf',
+    vcard('Restore One') + vcard('Restore Two')
+  )
+  const closeBefore = JSON.stringify(get(files))
+  history.clear()
+  closeFile(closeFileToRestore.id)
+  check('close removes the file', get(files).length, 0)
+  undo()
+  check('undo close restores the file', get(files).length, 1)
+  check(
+    'undo close restores the contacts exactly',
+    JSON.stringify(get(files).map((f) => f.contacts)),
+    JSON.stringify(JSON.parse(closeBefore).map((f) => f.contacts))
+  )
+
+  reset()
+  const dirtyFile = await open('history-dirty.vcf', vcard('Dirty Person'))
+  const currentDirty = () => get(files).find((f) => f.id === dirtyFile.id)
+  history.clear()
+  check('the opened file starts clean', isDirty(currentDirty()), false)
+  updateContact(dirtyFile.id, dirtyFile.contacts[0].id, {
+    ...dirtyFile.contacts[0],
+    org: 'Dirty Org',
+    edited: true,
+  })
+  check('the edit makes the file dirty', isDirty(currentDirty()), true)
+  const undone = undo()
+  check('undo restores the clean state', isDirty(currentDirty()), false)
+  check('undo of an edit reports a label', typeof undone?.label, 'string')
+  redo()
+  check('redo makes the file dirty again', isDirty(currentDirty()), true)
+}
+
+console.log('\n== history: no-op operations and bad input ==')
+{
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+
+  await loadFiles([
+    new FakeFile(
+      'history-noop.vcf',
+      vcard('Noop Person', 'CATEGORIES:Team\nUID:noop-uid\n')
+    ),
+  ])
+  const noopFile = get(files).find((f) => f.name === 'history-noop.vcf')
+  history.clear()
+  check(
+    'an unchanged group operation reports no change',
+    setGroupsForSelected(noopFile.id, [noopFile.contacts[0].id], 'add', ['team']),
+    0
+  )
+  check('a no-op group operation creates no undo step', history.canUndo(), false)
+  batchRemove(noopFile.id, ['missing-contact-id'])
+  check('removing a missing id creates no undo step', history.canUndo(), false)
+  check(
+    'repairing a file that already has UIDs creates no undo step',
+    addMissingUids(noopFile.id) === 0 && history.canUndo() === false,
+    true
+  )
+
+  history.clear()
+  check('file-state undo with no history returns null', undo(), null)
+  check('file-state redo with no history returns null', redo(), null)
+
+  history.clear()
+  history.push('', null)
+  check('an empty label gets a readable fallback', history.labels().undo, 'Change')
+  check('undo tolerates a null snapshot', history.undo(null).snapshot, null)
+
+  history.clear()
+  const hugeContact = plainContact({
+    id: 'history-huge',
+    fn: 'Huge',
+    note: 'A'.repeat(1000000),
+  })
+  history.push('Huge edit', [hugeContact])
+  const hugeStart = Date.now()
+  const hugeStep = history.undo(null)
+  check('a 1 MB contact snapshot is restored without throwing', hugeStep.snapshot[0].note.length, 1000000)
+  check('a 1 MB history snapshot is fast', Date.now() - hugeStart < 2000, true)
+
+  history.clear()
+  const oddLabel = 'Odd \u0000 \u202E "quote" \\ 😀'
+  history.push(oddLabel, { group: '__proto__', line: 'X-__proto__:value' })
+  check('an odd label survives the round trip', history.undo(null).label, oddLabel)
+  check(
+    '__proto__ in a snapshot does not pollute Object.prototype',
+    Object.prototype.polluted === undefined,
+    true
+  )
+  check('Object.prototype is still the real prototype', Object.getPrototypeOf({}), Object.prototype)
+
+  files.set([])
+  activeFileId.set(null)
+  history.clear()
+  await loadFiles([new FakeFile('history-empty.vcf', '')])
+  check('an empty file opens without contacts', get(files)[0].contacts.length, 0)
+  undo()
+  check('undoing an empty file open restores the empty file list', get(files).length, 0)
+
+  files.set([])
+  activeFileId.set(null)
+  history.clear()
+  await loadFiles([
+    new FakeFile(
+      'history-proto-group.vcf',
+      vcard('Proto One') + vcard('Proto Two', 'CATEGORIES:__proto__\n')
+    ),
+  ])
+  const protoFile = get(files).find((f) => f.name === 'history-proto-group.vcf')
+  history.clear()
+  addGroupToUngrouped(protoFile.id, '__proto__')
+  check('adding a __proto__ group is undoable', history.canUndo(), true)
+  undo()
+  const protoUndone = get(files).find((f) => f.id === protoFile.id)
+  check(
+    'undo removes the __proto__ group from the ungrouped contact',
+    getCategories(protoUndone.contacts.find((c) => c.fn === 'Proto One')).length,
+    0
+  )
+  redo()
+  check(
+    'redo of a __proto__ group does not pollute Object.prototype',
+    Object.prototype.polluted === undefined,
     true
   )
 }

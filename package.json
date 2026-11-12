@@ -2,7 +2,7 @@
   "name": "local-vcard-manager",
   "description": "Local-only, client-side vCard (.vcf) viewer and editor. No uploads, no server, no network calls.",
   "private": true,
-  "version": "0.12.0",
+  "version": "0.13.0",
   "type": "module",
   "scripts": {
     "dev": "vite",

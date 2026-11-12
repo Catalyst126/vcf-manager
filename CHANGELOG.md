@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.13.0
+
+- **Undo and redo every change**: open, new file, close, edit, copy, move, remove, batch field, group add/remove/replace, add-group-to-ungrouped, missing-UID repair, Compare cleanup creation, merge, duplicate deletion, and bulk duplicate merge.
+- The toolbar has **Undo** and **Redo** buttons. Their tooltips name the action (`Undo Edit contact`, `Redo Remove 2 contacts`), they are disabled when there is nothing to do, and a short **Undone: …** / **Redone: …** message confirms each step.
+- Keyboard: **Ctrl+Z**, **Ctrl+Y** and **Ctrl+Shift+Z** (Cmd on macOS). While focus is in an input, textarea, select or contenteditable element, the browser's own text undo is left alone.
+- Every mutating operation goes through one shared `commit()` and is listed in `MUTATING_OPERATIONS`; `npm run verify` fails if an exported mutating function is missing from that list.
+- One step per operation, even when it touches several files (move, copy); no-ops such as applying an existing group or repairing a file that already has UIDs create no step. History keeps the last 50 steps, and a new action clears redo.
+- Undo restores contacts and revision tokens but deliberately not layout, settings, filters, selection, the active file or the last-exported revision. Selected ids that no longer exist are dropped, the active file stays valid, and undoing an edit back to the exported state makes the file clean again.
+- Added `npm run verify` checks for every mutating operation, the 50-step cap, redo clearing, 5000-contact object sharing, selection/active-file cleanup, undo-close restoration, clean/dirty transitions, and bad input (empty, 1 MB, odd characters, `__proto__`).
+
 ## v0.12.0
 
 - Every open file now tracks a **revision token** and a `savedRevision`. Edits still live only in memory until you export, so the app can now tell you when closing the tab would lose work.

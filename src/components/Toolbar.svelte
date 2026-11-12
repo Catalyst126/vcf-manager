@@ -1,11 +1,14 @@
 <script>
-  import { files, activeFileId, layoutMode, loadFiles, requestCloseFile, setActiveFile, createNewFile, dirtyFiles, MAX_RECOMMENDED_FILES } from '../lib/file-state.js'
+  import { files, activeFileId, layoutMode, loadFiles, requestCloseFile, setActiveFile, createNewFile, dirtyFiles, MAX_RECOMMENDED_FILES, undo, redo } from '../lib/file-state.js'
+  import { historyInfo, historyShortcut } from '../lib/history.js'
   import Settings from './Settings.svelte'
   import CompareModal from './CompareModal.svelte'
 
   let fileInput
   let settingsOpen = false
   let compareOpen = false
+  let historyMessage = ''
+  let historyMessageTimer
 
   $: if ($files.length < 2 && compareOpen) compareOpen = false
 
@@ -15,7 +18,48 @@
     }
     e.target.value = ''
   }
+
+  function showHistoryMessage(text) {
+    historyMessage = text
+    clearTimeout(historyMessageTimer)
+    historyMessageTimer = setTimeout(() => (historyMessage = ''), 2500)
+  }
+
+  function runUndo() {
+    const step = undo()
+    if (step) showHistoryMessage(`Undone: ${step.label}`)
+  }
+
+  function runRedo() {
+    const step = redo()
+    if (step) showHistoryMessage(`Redone: ${step.label}`)
+  }
+
+  function onKeydown(event) {
+    const action = historyShortcut({
+      key: event.key,
+      ctrlKey: event.ctrlKey,
+      metaKey: event.metaKey,
+      shiftKey: event.shiftKey,
+      altKey: event.altKey,
+      tagName: event.target?.tagName,
+      isContentEditable: event.target?.isContentEditable,
+    })
+    if (!action) return
+    event.preventDefault()
+    if (action === 'undo') runUndo()
+    else runRedo()
+  }
+
+  $: undoTitle = $historyInfo.undoLabel
+    ? `Undo ${$historyInfo.undoLabel} (Ctrl+Z)`
+    : 'Nothing to undo (Ctrl+Z)'
+  $: redoTitle = $historyInfo.redoLabel
+    ? `Redo ${$historyInfo.redoLabel} (Ctrl+Y)`
+    : 'Nothing to redo (Ctrl+Y)'
 </script>
+
+<svelte:window on:keydown={onKeydown} />
 
 <div class="toolbar">
   <div class="brand">
@@ -79,6 +123,31 @@
     hidden
     on:change={onPick}
   />
+
+  <div class="history-buttons" role="group" aria-label="History">
+    <button
+      class="history-btn"
+      disabled={!$historyInfo.canUndo}
+      title={undoTitle}
+      aria-label={undoTitle}
+      on:click={runUndo}
+    >
+      ↶ Undo
+    </button>
+    <button
+      class="history-btn"
+      disabled={!$historyInfo.canRedo}
+      title={redoTitle}
+      aria-label={redoTitle}
+      on:click={runRedo}
+    >
+      ↷ Redo
+    </button>
+  </div>
+
+  {#if historyMessage}
+    <span class="history-message" role="status">{historyMessage}</span>
+  {/if}
 
   <div class="settings-anchor">
     <button
@@ -266,6 +335,51 @@
   .settings-anchor {
     position: relative;
     flex-shrink: 0;
+  }
+
+  .history-buttons {
+    display: flex;
+    flex-shrink: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    overflow: hidden;
+  }
+
+  .history-btn {
+    background: var(--panel-alt);
+    color: var(--text-muted);
+    border: none;
+    padding: 7px 12px;
+    font-size: 12.5px;
+    font-weight: 600;
+  }
+
+  .history-btn + .history-btn {
+    border-left: 1px solid var(--border);
+  }
+
+  .history-btn:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--accent);
+  }
+
+  .history-btn:disabled {
+    color: var(--text-faint);
+    opacity: 0.5;
+    cursor: default;
+  }
+
+  .history-message {
+    flex-shrink: 0;
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 12px;
+    color: var(--text-muted);
+    background: var(--accent-soft);
+    border-radius: var(--radius);
+    padding: 6px 10px;
   }
 
   .icon-btn {

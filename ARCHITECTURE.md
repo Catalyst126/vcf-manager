@@ -98,9 +98,14 @@ src/
                        layout mode, selection, and every mutation (copy,
                        move, batch ops, edit, create, close, cleaned-file
                        creation). Also owns the revision/savedRevision tokens,
-                       isDirty/dirtyFiles, and the close-with-unsaved-changes
-                       flow. No DOM dependency — everything here is
-                       Node-testable.
+                       isDirty/dirtyFiles, the close-with-unsaved-changes
+                       flow, and the shared `commit()` that records one
+                       snapshot before every mutation. No DOM dependency —
+                       everything here is Node-testable.
+    history.js        Pure undo/redo stack of file snapshots (50 steps):
+                       push/undo/redo/canUndo/canRedo/labels/clear, plus
+                       historyInfo for the toolbar and historyShortcut for
+                       the keyboard. No store or DOM access.
     contact-identity.js  Pure "is this the same person?" rules: UID extraction,
                        email/phone/name normalization, matchContacts(),
                        buildContactIndex(), findMatch(). Shared by compare and
@@ -125,7 +130,8 @@ src/
     id.js             Shared id generator.
   components/
     Toolbar.svelte      Open/New-file buttons, file chips (dirty dot), layout
-                        toggle, settings gear.
+                        toggle, Undo/Redo buttons with action tooltips, and
+                        the settings gear.
     Settings.svelte     Drag-action popover.
     DropConfirm.svelte  "Ask each time" confirmation modal (handles 1 or N contacts).
     CloseConfirm.svelte "This file has unsaved changes" modal: export first,
@@ -224,11 +230,17 @@ always go through one of these functions:
 
 `loadFiles` · `createNewFile` · `createFileFromContacts` · `closeFile` ·
 `setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
-`batchRemove` · `batchSetField` · `setGroupsForSelected` · `toggleSelect` ·
+`batchRemove` · `batchSetField` · `setGroupsForSelected` ·
+`addGroupToUngrouped` · `toggleSelect` ·
 `setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
 `mergeContacts` · `removeDuplicateCopies` · `mergeDuplicateGroups` ·
 `requestDrop` / `resolveDrop` · `markExported` ·
-`requestCloseFile` / `cancelClose` / `confirmClose`
+`requestCloseFile` / `cancelClose` / `confirmClose` · `undo` / `redo`
+
+**Every operation that changes files must use the shared history helper and be
+listed in `MUTATING_OPERATIONS`.** The registry lives in `file-state.js`;
+`npm run verify` fails when an exported mutating function is missing from it,
+and runs a full undo/redo scenario for every name it contains.
 
 `createFileFromContacts(name, contacts)` is how the compare feature turns a
 kept-contact list into a real open file. It deep-clones every contact with a
@@ -241,7 +253,7 @@ file is never touched.
 Every file carries a `revision` and a `savedRevision`, both values from one
 module-level counter in `file-state.js` — not a per-file `+1`. A token
 therefore identifies exactly one state of one file and never repeats, which
-is what v0.13.0 needs to restore an old token on undo.
+is what lets undo restore an old token safely.
 
 `isDirty(file)` is `file.revision !== file.savedRevision`, and `dirtyFiles`
 is a derived store with the ids of the open files where that is true:
@@ -269,6 +281,34 @@ asks first for a dirty file through the `pendingClose` store and
 file closes immediately, as before. `routes/index.svelte` registers a
 `beforeunload` listener while any file is dirty and removes it on destroy, so
 leaving the page prompts only when there is something to lose.
+
+## History and undo
+
+`history.js` is a pure stack with no store access. `file-state.js` owns the
+snapshot shape and applies the step that `undo()`/`redo()` return:
+
+- A snapshot holds `files` with `id`, `name`, `size`, `contacts`, `warnings`,
+  `versionsSeen` and `revision`. It never includes layout, settings, filters,
+  selection, the active file or `savedRevision`. Contacts are shared by
+  reference, so a step is cheap even for a file with thousands of contacts.
+- `commit(label, updater)` is the one path every mutating operation uses: it
+  computes the next file list, skips the history push when nothing changed,
+  records one snapshot, then performs one `files.update`. A multi-file move is
+  therefore one step, and a no-op is no step.
+- `undo()`/`redo()` restore the snapshot, then drop selected ids that no
+  longer exist and keep the active file valid (falling back to the first open
+  file, or null).
+- Restoring an old `revision` token is what makes a file clean again when the
+  undo returns it to its last exported state. The last exported revision of
+  every file id is kept in a module-level map, because it must survive a file
+  leaving and re-entering the file list (undo close).
+- History keeps 50 steps. A new action clears the redo stack. `labels()`
+  reports the next undo/redo action so the toolbar can name it.
+- The toolbar exposes Undo/Redo buttons (disabled when empty, tooltip names
+  the action) and a short "Undone: …" message. Ctrl+Z, Ctrl+Y and
+  Ctrl+Shift+Z are handled on `window` through `historyShortcut()`, which
+  ignores input, textarea, select and contenteditable targets so native text
+  undo keeps working.
 
 ## Contact matching (`contact-identity.js`)
 

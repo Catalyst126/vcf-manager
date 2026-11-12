@@ -22,6 +22,7 @@
     countMissingUid,
     addMissingUids,
     setGroupsForSelected,
+    addGroupToUngrouped,
   } from '../lib/file-state.js'
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { findDuplicateGroups } from '../lib/duplicates.js'
@@ -55,7 +56,6 @@
   $: missingUidCount = countMissingUid(file)
   $: fileGroups = collectGroupCounts(file.contacts)
   $: ungroupedContacts = file.contacts.filter((c) => getCategories(c).length === 0)
-  $: ungroupedIds = ungroupedContacts.map((c) => c.id)
   $: ungroupedCount = ungroupedContacts.length
   $: if (file.id !== lastFileId) {
     lastFileId = file.id
@@ -153,7 +153,7 @@
   }
 
   function applyUngroupedGroup(_mode, names) {
-    setGroupsForSelected(file.id, ungroupedIds, 'add', names)
+    addGroupToUngrouped(file.id, names[0])
     ungroupedEditOpen = false
   }
 
