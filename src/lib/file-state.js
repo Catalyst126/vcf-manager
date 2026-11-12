@@ -8,6 +8,7 @@ import { parseVCardFile } from './vcard-parser.js'
 import { newId } from './id.js'
 import { hasUid } from './contact-identity.js'
 import { categoriesEqual, combineCategories, getCategories, setCategories } from './categories.js'
+import { removeBirthday, removePhoto } from './media-fields.js'
 import * as history from './history.js'
 
 export const MAX_RECOMMENDED_FILES = 5
@@ -25,6 +26,7 @@ export const MUTATING_OPERATIONS = [
   'batchSetField',
   'setGroupsForSelected',
   'addGroupToUngrouped',
+  'removeMediaFields',
   'addMissingUids',
   'createFileFromContacts',
   'mergeContacts',
@@ -559,6 +561,40 @@ export function addGroupToUngrouped(fileId, groupName) {
     [groupName],
     `Add group to ${ids.length} ungrouped contact${ids.length === 1 ? '' : 's'}`
   )
+}
+
+/** Remove photos and/or birthdays from the listed contacts in one atomic
+ * update. Only contacts that actually had one of the selected lines are
+ * replaced (and marked edited); every other contact keeps its object. */
+export function removeMediaFields(fileId, contactIds, options) {
+  const photos = options?.photos === true
+  const birthdays = options?.birthdays === true
+  const idSet = new Set(Array.isArray(contactIds) ? contactIds : [])
+  if (!fileId || idSet.size === 0 || (!photos && !birthdays)) return 0
+
+  let changed = 0
+  commit(
+    () => {
+      const fields = photos && birthdays ? 'photos and birthdays' : photos ? 'photos' : 'birthdays'
+      return `Remove ${fields} from ${changed} contact${changed === 1 ? '' : 's'}`
+    },
+    (current) => {
+      const file = current.find((f) => f.id === fileId)
+      if (!file) return current
+      const contacts = file.contacts.map((contact) => {
+        if (!idSet.has(contact.id)) return contact
+        let next = contact
+        if (photos) next = removePhoto(next)
+        if (birthdays) next = removeBirthday(next)
+        if (next === contact) return contact
+        changed++
+        return { ...next, edited: true }
+      })
+      if (changed === 0) return current
+      return current.map((f) => (f.id === fileId ? { ...f, contacts, revision: newRevision() } : f))
+    }
+  )
+  return changed
 }
 
 /** Drop ids from one file's selection, keeping every other selection entry. */

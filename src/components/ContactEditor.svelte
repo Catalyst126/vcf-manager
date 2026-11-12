@@ -1,6 +1,19 @@
 <script>
   import { newId } from '../lib/id.js'
   import { adrToDisplay } from '../lib/vcard-parser.js'
+  import {
+    getBirthday,
+    setBirthday,
+    removeBirthday,
+    getPhotoInfo,
+    setPhoto,
+    removePhoto,
+    detectImageType,
+    isUploadImageType,
+    isValidBirthdayValue,
+    birthdayValueFromInput,
+    MAX_UPLOAD_PHOTO_BYTES,
+  } from '../lib/media-fields.js'
 
   export let contact
   export let onSave = () => {}
@@ -9,6 +22,19 @@
   // Edited in place, committed only on Save. Fresh clone each time this
   // component is mounted (ContactRow mounts a new instance per edit session).
   let draft = structuredClone(contact)
+
+  const initialBirthday = getBirthday(draft)
+  let birthdayDate = initialBirthday.dateValue
+  let birthdayNoYear = initialBirthday.kind === 'noyear'
+  let unusualBirthday = initialBirthday.kind === 'unusual' ? initialBirthday.display : ''
+  let hasBirthday = initialBirthday.kind !== 'none'
+  let birthdayRemoved = false
+  let birthdayError = ''
+
+  let photoInfo = getPhotoInfo(draft)
+  let hasPhoto = photoInfo.kind !== 'none'
+  let photoError = ''
+  let photoBusy = false
 
   function addTel() {
     draft.tel = [...draft.tel, { id: newId('tel'), value: '', type: '' }]
@@ -39,7 +65,109 @@
     return trimmed.startsWith('X-') ? trimmed : `X-${trimmed}`
   }
 
+  function applyBirthday() {
+    birthdayError = ''
+    if (!birthdayDate) return
+    birthdayRemoved = false
+    const value = birthdayValueFromInput(birthdayDate, birthdayNoYear)
+    if (!isValidBirthdayValue(value)) {
+      birthdayError = 'Enter a real calendar date.'
+      return
+    }
+    draft = setBirthday(draft, value)
+    unusualBirthday = ''
+    hasBirthday = true
+  }
+
+  function removeBirthdayFromDraft() {
+    draft = removeBirthday(draft)
+    birthdayDate = ''
+    birthdayNoYear = false
+    unusualBirthday = ''
+    hasBirthday = false
+    birthdayRemoved = true
+    birthdayError = ''
+  }
+
+  function removePhotoFromDraft() {
+    draft = removePhoto(draft)
+    photoInfo = getPhotoInfo(draft)
+    hasPhoto = false
+    photoError = ''
+  }
+
+  async function handlePhotoFile(event) {
+    const input = event.currentTarget
+    const file = input.files?.[0]
+    input.value = ''
+    if (!file) return
+    photoError = ''
+    photoBusy = true
+    try {
+      if (file.size > MAX_UPLOAD_PHOTO_BYTES) {
+        photoError = 'Photo could not be read.'
+        return
+      }
+      const header = new Uint8Array(await file.slice(0, 16).arrayBuffer())
+      if (!isUploadImageType(detectImageType(header))) {
+        photoError = 'Photo could not be read.'
+        return
+      }
+
+      const bitmap = await createImageBitmap(file)
+      let width = bitmap.width
+      let height = bitmap.height
+      if (!width || !height) {
+        bitmap.close?.()
+        photoError = 'Photo could not be read.'
+        return
+      }
+      const scale = Math.min(1, 512 / Math.max(width, height))
+      width = Math.max(1, Math.round(width * scale))
+      height = Math.max(1, Math.round(height * scale))
+
+      const canvas = document.createElement('canvas')
+      canvas.width = width
+      canvas.height = height
+      const context = canvas.getContext('2d')
+      if (!context) {
+        bitmap.close?.()
+        photoError = 'Photo could not be read.'
+        return
+      }
+      context.fillStyle = '#fff'
+      context.fillRect(0, 0, width, height)
+      context.drawImage(bitmap, 0, 0, width, height)
+      bitmap.close?.()
+
+      const blob = await new Promise((resolve, reject) => {
+        canvas.toBlob((result) => (result ? resolve(result) : reject(new Error('encode failed'))), 'image/jpeg', 0.85)
+      })
+      const bytes = new Uint8Array(await blob.arrayBuffer())
+      const next = setPhoto(draft, bytes)
+      if (next === draft) {
+        photoError = 'Photo could not be read.'
+        return
+      }
+      draft = next
+      photoInfo = getPhotoInfo(draft)
+      hasPhoto = true
+    } catch {
+      photoError = 'Photo could not be read.'
+    } finally {
+      photoBusy = false
+    }
+  }
+
   function save() {
+    if (birthdayDate && !birthdayRemoved) {
+      const value = birthdayValueFromInput(birthdayDate, birthdayNoYear)
+      if (!isValidBirthdayValue(value)) {
+        birthdayError = 'Enter a real calendar date.'
+        return
+      }
+      draft = setBirthday(draft, value)
+    }
     const finalized = {
       ...draft,
       fn: draft.fn.trim() || '(no name)',
@@ -169,6 +297,54 @@
 
   <div class="section">
     <div class="section-head">
+      <span class="section-title">Birthday</span>
+      {#if hasBirthday}
+        <button class="remove-text" type="button" on:click={removeBirthdayFromDraft}>Remove birthday</button>
+      {/if}
+    </div>
+    {#if unusualBirthday}
+      <p class="unusual">{unusualBirthday}</p>
+    {/if}
+    <div class="birthday-row">
+      <input type="date" bind:value={birthdayDate} on:change={applyBirthday} aria-label="Birthday" />
+      <label class="checkbox">
+        <input type="checkbox" bind:checked={birthdayNoYear} on:change={applyBirthday} />
+        No year
+      </label>
+    </div>
+    {#if birthdayError}
+      <p class="field-error">{birthdayError}</p>
+    {/if}
+  </div>
+
+  <div class="section">
+    <div class="section-head">
+      <span class="section-title">Photo</span>
+      {#if hasPhoto}
+        <button class="remove-text" type="button" on:click={removePhotoFromDraft}>Remove photo</button>
+      {/if}
+    </div>
+    {#if photoInfo.kind === 'embedded'}
+      <p class="photo-info">{photoInfo.display}</p>
+    {:else if photoInfo.kind === 'link'}
+      <p class="photo-info">Linked photo (not loaded)</p>
+    {:else if photoInfo.kind === 'invalid'}
+      <p class="photo-info">Photo cannot be shown.</p>
+    {/if}
+    <input
+      type="file"
+      accept="image/jpeg,image/png,image/webp"
+      on:change={handlePhotoFile}
+      disabled={photoBusy}
+      aria-label="Replace photo"
+    />
+    {#if photoError}
+      <p class="field-error">{photoError}</p>
+    {/if}
+  </div>
+
+  <div class="section">
+    <div class="section-head">
       <span class="section-title">Custom fields</span>
       <button class="add" on:click={addCustom}>+ Add</button>
     </div>
@@ -217,6 +393,7 @@
   }
 
   input[type='text'],
+  input[type='date'],
   textarea {
     background: var(--panel-raised);
     border: 1px solid var(--border);
@@ -288,6 +465,56 @@
   .multi-row .value {
     flex: 1;
     min-width: 0;
+  }
+
+  .birthday-row {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .birthday-row input[type='date'] {
+    width: auto;
+  }
+
+  .checkbox {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 12.5px;
+    color: var(--text-muted);
+  }
+
+  .checkbox input {
+    accent-color: var(--accent);
+  }
+
+  .remove-text {
+    background: none;
+    border: 1px solid var(--border);
+    color: var(--text-muted);
+    border-radius: var(--radius);
+    padding: 2px 8px;
+    font-size: 11.5px;
+  }
+
+  .remove-text:hover {
+    color: var(--warn);
+    border-color: var(--warn);
+  }
+
+  .unusual,
+  .photo-info {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 12.5px;
+    word-break: break-word;
+  }
+
+  .field-error {
+    margin: 0;
+    color: var(--warn);
+    font-size: 12px;
   }
 
   .adr-block {

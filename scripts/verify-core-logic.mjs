@@ -12,6 +12,10 @@
 import { readFileSync } from 'node:fs'
 import { get } from 'svelte/store'
 
+// The download tests below stub global.URL, so keep the real constructor for
+// turning import.meta.url into fixture paths.
+const NodeURL = globalThis.URL
+
 let pass = 0
 let fail = 0
 function check(label, actual, expected = true) {
@@ -129,6 +133,7 @@ const {
   undo,
   redo,
   addGroupToUngrouped,
+  removeMediaFields,
   MUTATING_OPERATIONS,
 } = await import('../src/lib/file-state.js')
 const history = await import('../src/lib/history.js')
@@ -139,6 +144,20 @@ const { matchContacts, normalizeText, normalizePhone, normalizeEmail, getUid } =
 )
 const { compareForCleanup, compareTwoFiles, diffContacts } = await import('../src/lib/compare.js')
 const { getCategories, setCategories } = await import('../src/lib/categories.js')
+const {
+  getBirthday,
+  setBirthday,
+  removeBirthday,
+  getPhotoInfo,
+  setPhoto,
+  removePhoto,
+  countMediaRemovals,
+  detectImageType,
+  isUploadImageType,
+  isValidBirthdayValue,
+  birthdayValueFromInput,
+  MAX_DISPLAY_PHOTO_BYTES,
+} = await import('../src/lib/media-fields.js')
 const {
   findDuplicateGroups,
   findMergeConflicts,
@@ -1849,6 +1868,20 @@ console.log('\n== history: undo and redo for every mutating operation ==')
       run: ({ fileId }) => addGroupToUngrouped(fileId, 'UndoTeam'),
     },
     {
+      name: 'removeMediaFields',
+      label: /^Remove photos and birthdays from 2 contacts$/,
+      setup: async () => {
+        const photoLine = 'PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ'
+        const file = await setupHistoryFile(
+          'history-media.vcf',
+          vcard('Media One', `BDAY:1990-01-01\n${photoLine}\n`) +
+            vcard('Media Two', `BDAY:1991-02-02\n${photoLine}\n`)
+        )
+        return { fileId: file.id, ids: file.contacts.map((c) => c.id) }
+      },
+      run: ({ fileId, ids }) => removeMediaFields(fileId, ids, { photos: true, birthdays: true }),
+    },
+    {
       name: 'addMissingUids',
       label: /^Add missing UIDs to 2 contacts$/,
       setup: async () => {
@@ -2203,6 +2236,297 @@ console.log('\n== history: no-op operations and bad input ==')
     Object.prototype.polluted === undefined,
     true
   )
+}
+
+console.log('\n== media: birthday forms ==')
+{
+  const withLines = (...lines) => plainContact({ unknownLines: lines })
+  const birthdayOf = (value) => getBirthday(withLines(`BDAY:${value}`))
+
+  check('BDAY YYYY-MM-DD is a date', birthdayOf('1990-01-01').kind, 'date')
+  check('BDAY YYYY-MM-DD keeps its value', birthdayOf('1990-01-01').canonical, '1990-01-01')
+  check('BDAY YYYYMMDD is a date', birthdayOf('19900215').kind, 'date')
+  check('BDAY YYYYMMDD is normalized', birthdayOf('19900215').canonical, '1990-02-15')
+  check('BDAY --MM-DD has no year', birthdayOf('--03-07').kind, 'noyear')
+  check('BDAY --MM-DD keeps its value', birthdayOf('--03-07').canonical, '--03-07')
+  check('BDAY --MM-DD shows no year', birthdayOf('--03-07').display, '03-07 (no year)')
+  check('BDAY --MMDD has no year', birthdayOf('--0409').kind, 'noyear')
+  check('BDAY --MMDD is normalized', birthdayOf('--0409').canonical, '--04-09')
+  check('1604-MM-DD is the no-year placeholder', birthdayOf('1604-05-11').kind, 'noyear')
+  check('1604-MM-DD is normalized to --MM-DD', birthdayOf('1604-05-11').canonical, '--05-11')
+  check('1604MMDD is the no-year placeholder', birthdayOf('16040511').kind, 'noyear')
+  check('a time part is unusual', birthdayOf('1985-06-13T09:00:00Z').kind, 'unusual')
+  check(
+    'an unusual birthday is shown as read-only text',
+    birthdayOf('1985-06-13T09:00:00Z').display,
+    'Birthday (unusual format): 1985-06-13T09:00:00Z'
+  )
+  check('an unknown birthday form is unusual', birthdayOf('June 13').kind, 'unusual')
+  check('30 February is unusual', birthdayOf('1990-02-30').kind, 'unusual')
+  check('29 February in 1900 is unusual', birthdayOf('1900-02-29').kind, 'unusual')
+  check('29 February in 2000 is a date', birthdayOf('2000-02-29').kind, 'date')
+  check('29 February without a year is allowed', birthdayOf('--02-29').kind, 'noyear')
+  check('30 February without a year is unusual', birthdayOf('--02-30').kind, 'unusual')
+  check('a grouped BDAY is read', getBirthday(withLines('item1.BDAY:1990-01-01')).canonical, '1990-01-01')
+  check('a BDAY with parameters is read', getBirthday(withLines('BDAY;VALUE=date:19900101')).canonical, '1990-01-01')
+  check('a lowercase bday is read', getBirthday(withLines('bday:1990-01-01')).kind, 'date')
+  check('a BDAY line with odd spaces still parses', getBirthday(withLines('  BDAY:1990-01-01  ')).canonical, '1990-01-01')
+  check('a contact with no BDAY is none', getBirthday(plainContact()).kind, 'none')
+  check('an empty BDAY value is unusual', getBirthday(withLines('BDAY:')).kind, 'unusual')
+  check('getBirthday tolerates null input', getBirthday(null).kind, 'none')
+  check('a BDAY named __proto__ does not throw', getBirthday(withLines('__proto__.BDAY:1990-01-01')).kind, 'date')
+
+  check('1990-02-30 is not a valid birthday value', isValidBirthdayValue('1990-02-30'), false)
+  check('2000-02-29 is a valid birthday value', isValidBirthdayValue('2000-02-29'), true)
+  check('--02-29 is a valid no-year value', isValidBirthdayValue('--02-29'), true)
+  check('an empty birthday value is not valid', isValidBirthdayValue(''), false)
+  check('a 1 MB birthday value is rejected quickly', isValidBirthdayValue('1'.repeat(1000000)), false)
+  check('a date input becomes --MM-DD when no year is ticked', birthdayValueFromInput('1990-02-29', true), '--02-29')
+  check('a date input stays YYYY-MM-DD when a year is kept', birthdayValueFromInput('1990-02-29', false), '1990-02-29')
+  check('an empty date input stays empty', birthdayValueFromInput('', true), '')
+  check('an invalid date input stays empty', birthdayValueFromInput('not-a-date', false), '')
+}
+
+console.log('\n== media: birthday write / remove ==')
+{
+  const original = plainContact({
+    unknownLines: ['UID:keep-me', 'BDAY:1990-01-01', 'item1.BDAY:1991-02-02', 'NOTE:keep this'],
+  })
+  const updated = setBirthday(original, '2000-02-29')
+  check('setBirthday writes exactly one BDAY line', updated.unknownLines.filter((l) => getPropertyName(l) === 'BDAY').length, 1)
+  check('setBirthday writes the canonical value', updated.unknownLines.includes('BDAY:2000-02-29'), true)
+  check('setBirthday removes every old BDAY line', updated.unknownLines.some((l) => l.includes('1990-01-01') || l.includes('1991-02-02')), false)
+  check('setBirthday keeps unrelated lines', updated.unknownLines.includes('UID:keep-me') && updated.unknownLines.includes('NOTE:keep this'), true)
+  check('setBirthday does not mutate the original', original.unknownLines.length, 4)
+  check('setBirthday writes --MM-DD for no year', setBirthday(plainContact(), '--03-07').unknownLines[0], 'BDAY:--03-07')
+  check('setBirthday turns the 1604 placeholder into --MM-DD', setBirthday(plainContact(), '1604-05-11').unknownLines[0], 'BDAY:--05-11')
+  check('setBirthday rejects 30 February', setBirthday(original, '1990-02-30') === original, true)
+  check('setBirthday rejects an empty value', setBirthday(original, '') === original, true)
+  check('setBirthday tolerates null input', setBirthday(null, '1990-01-01'), null)
+
+  const removed = removeBirthday(updated)
+  check('removeBirthday removes the BDAY line', removed.unknownLines.some((l) => getPropertyName(l) === 'BDAY'), false)
+  check('removeBirthday keeps unrelated lines', removed.unknownLines.includes('UID:keep-me'), true)
+  check('removeBirthday does not mutate the input', updated.unknownLines.includes('BDAY:2000-02-29'), true)
+  const noBirthday = plainContact({ unknownLines: ['UID:only'] })
+  check('removeBirthday returns the same object when there is no BDAY', removeBirthday(noBirthday) === noBirthday, true)
+  check('removeBirthday tolerates null input', removeBirthday(null), null)
+}
+
+console.log('\n== media: photo forms and safety ==')
+{
+  const jpeg = new Uint8Array(200)
+  jpeg[0] = 0xff
+  jpeg[1] = 0xd8
+  jpeg[2] = 0xff
+  jpeg[3] = 0xe0
+  jpeg[199] = 0xd9
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+  const gif = new TextEncoder().encode('GIF89a......')
+  const webp = Uint8Array.from([0x52, 0x49, 0x46, 0x46, 10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])
+  const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>')
+  const b64 = (bytes) => Buffer.from(bytes).toString('base64')
+  const photoOf = (line) => getPhotoInfo(plainContact({ unknownLines: [line] }))
+
+  check('JPEG magic bytes are recognized', detectImageType(jpeg), 'JPEG')
+  check('PNG magic bytes are recognized', detectImageType(png), 'PNG')
+  check('GIF magic bytes are recognized', detectImageType(gif), 'GIF')
+  check('WebP magic bytes are recognized', detectImageType(webp), 'WebP')
+  check('SVG is not an image type', detectImageType(svg), '')
+  check('HTML is not an image type', detectImageType(new TextEncoder().encode('<html>')), '')
+  check('empty bytes have no image type', detectImageType(new Uint8Array()), '')
+  check('JPEG is a supported upload type', isUploadImageType('JPEG'), true)
+  check('PNG is a supported upload type', isUploadImageType('PNG'), true)
+  check('WebP is a supported upload type', isUploadImageType('WebP'), true)
+  check('GIF is not a supported upload type', isUploadImageType('GIF'), false)
+
+  const v21 = photoOf(`PHOTO;ENCODING=BASE64;JPEG:${b64(jpeg)}`)
+  check('a vCard 2.1 PHOTO is embedded', v21.kind, 'embedded')
+  check('a vCard 2.1 PHOTO is detected by its bytes', v21.type, 'JPEG')
+  check('a vCard 2.1 PHOTO reports its size', v21.display, `Photo: JPEG, ${jpeg.length} B`)
+  check('a vCard 2.1 PHOTO exposes its bytes for a thumbnail', v21.bytes.length, jpeg.length)
+
+  const v30 = photoOf(`PHOTO;ENCODING=b;TYPE=JPEG:${b64(jpeg)}`)
+  check('a vCard 3.0 PHOTO is embedded', v30.kind, 'embedded')
+  check('a vCard 3.0 PHOTO is detected by its bytes', v30.type, 'JPEG')
+
+  const v40 = photoOf(`PHOTO:data:image/png;base64,${b64(png)}`)
+  check('a vCard 4.0 data URI is embedded', v40.kind, 'embedded')
+  check('a vCard 4.0 data URI is detected by its bytes', v40.type, 'PNG')
+
+  const link = photoOf('PHOTO;VALUE=uri:https://example.com/a.jpg')
+  check('a VALUE=uri PHOTO is a link', link.kind, 'link')
+  check('a link is never loaded', link.display, 'Linked photo (not loaded)')
+  check('a link exposes no image bytes', link.bytes, null)
+  check('a bare http PHOTO is a link', photoOf('PHOTO:http://example.com/a.jpg').kind, 'link')
+
+  check('a grouped PHOTO is embedded', photoOf(`item1.PHOTO;ENCODING=b;TYPE=JPEG:${b64(jpeg)}`).kind, 'embedded')
+  check('a lowercase photo is embedded', photoOf(`photo;encoding=b;type=jpeg:${b64(jpeg)}`).kind, 'embedded')
+  check('invalid base64 is rejected', photoOf('PHOTO;ENCODING=b;TYPE=JPEG:not-base64!!').kind, 'invalid')
+  check('invalid base64 shows the fixed message', photoOf('PHOTO;ENCODING=b;TYPE=JPEG:not-base64!!').display, 'Photo cannot be shown.')
+  check('non-image bytes are rejected', photoOf(`PHOTO;ENCODING=b;TYPE=JPEG:${b64(new TextEncoder().encode('hello'))}`).kind, 'invalid')
+  check('SVG declared as JPEG is rejected by its bytes', photoOf(`PHOTO;ENCODING=b;TYPE=JPEG:${b64(svg)}`).kind, 'invalid')
+  check('an SVG data URI is rejected', photoOf(`PHOTO:data:image/svg+xml;base64,${b64(svg)}`).kind, 'invalid')
+  check('a link is not treated as embedded data', photoOf('PHOTO;VALUE=uri:https://example.com/a.svg').bytes, null)
+  check('an empty PHOTO value is invalid', photoOf('PHOTO:').kind, 'invalid')
+  check('a contact with no PHOTO is none', getPhotoInfo(plainContact()).kind, 'none')
+  check('getPhotoInfo tolerates null input', getPhotoInfo(null).kind, 'none')
+  check('a __proto__ PHOTO line does not throw', photoOf('__proto__.PHOTO:data:image/png;base64,' + b64(png)).kind, 'embedded')
+  check(
+    'odd characters in a birthday do not throw',
+    getBirthday(plainContact({ unknownLines: ['BDAY:\u0000\u202E"\\😀'] })).kind,
+    'unusual'
+  )
+  check('odd characters in a photo value do not throw', photoOf('PHOTO:data:image/png;base64,@@\u0000@@').kind, 'invalid')
+
+  const huge = photoOf(`PHOTO;ENCODING=b;TYPE=JPEG:${'A'.repeat(MAX_DISPLAY_PHOTO_BYTES * 2)}`)
+  check('a photo over the display limit is rejected', huge.kind, 'invalid')
+  const oneMb = photoOf(`PHOTO;ENCODING=b;TYPE=JPEG:${'A'.repeat(1000000)}`)
+  check('a 1 MB photo line is handled without throwing', oneMb.kind, 'invalid')
+}
+
+console.log('\n== media: photo write / remove / round trip ==')
+{
+  const jpeg = new Uint8Array(200)
+  jpeg[0] = 0xff
+  jpeg[1] = 0xd8
+  jpeg[2] = 0xff
+  jpeg[3] = 0xe0
+  jpeg[199] = 0xd9
+  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const original = plainContact({
+    unknownLines: ['UID:keep-me', 'PHOTO;ENCODING=b;TYPE=JPEG:old', 'item1.PHOTO:old2', 'NOTE:keep this'],
+  })
+  const updated = setPhoto(original, jpeg)
+  check('setPhoto writes exactly one PHOTO line', updated.unknownLines.filter((l) => getPropertyName(l) === 'PHOTO').length, 1)
+  check('setPhoto writes the required 3.0 line', updated.unknownLines.some((l) => l.startsWith('PHOTO;ENCODING=b;TYPE=JPEG:')), true)
+  check('setPhoto removes every old PHOTO line', updated.unknownLines.some((l) => l.includes('old')), false)
+  check('setPhoto keeps unrelated lines', updated.unknownLines.includes('UID:keep-me') && updated.unknownLines.includes('NOTE:keep this'), true)
+  check('setPhoto does not mutate the original', original.unknownLines.length, 4)
+  check('setPhoto rejects PNG bytes', setPhoto(original, png) === original, true)
+  check('setPhoto rejects empty bytes', setPhoto(original, new Uint8Array()) === original, true)
+  check('setPhoto tolerates null input', setPhoto(null, jpeg), null)
+
+  const info = getPhotoInfo(updated)
+  check('the written photo is readable', info.kind, 'embedded')
+  check('the written photo is detected as JPEG', info.type, 'JPEG')
+  check('the written photo keeps every byte', info.byteLength, jpeg.length)
+
+  const removed = removePhoto(updated)
+  check('removePhoto removes the PHOTO line', removed.unknownLines.some((l) => getPropertyName(l) === 'PHOTO'), false)
+  check('removePhoto keeps unrelated lines', removed.unknownLines.includes('NOTE:keep this'), true)
+  check('removePhoto does not mutate the input', updated.unknownLines.some((l) => getPropertyName(l) === 'PHOTO'), true)
+  const noPhoto = plainContact({ unknownLines: ['UID:only'] })
+  check('removePhoto returns the same object when there is no PHOTO', removePhoto(noPhoto) === noPhoto, true)
+  check('removePhoto tolerates null input', removePhoto(null), null)
+
+  const both = setPhoto(setBirthday(plainContact({ unknownLines: ['UID:round-trip', 'NOTE:keep me'] }), '1990-01-01'), jpeg)
+  const text = serializeVCardFile([both])
+  check('the export contains the birthday line', text.includes('BDAY:1990-01-01'), true)
+  check('the export contains the photo line', text.includes('PHOTO;ENCODING=b;TYPE=JPEG:'), true)
+  check('the base64 photo line is folded', text.split('\r\n').some((line) => line.startsWith(' ')), true)
+  check('no exported line is over 75 characters', text.split('\r\n').every((line) => line.length <= 75), true)
+
+  const { contacts: reparsed } = parseVCardFile(text)
+  const roundTripped = reparsed[0]
+  check('the birthday survives export and re-parse', getBirthday(roundTripped).canonical, '1990-01-01')
+  check('the photo survives export and re-parse', getPhotoInfo(roundTripped).type, 'JPEG')
+  check('the photo bytes survive export and re-parse', getPhotoInfo(roundTripped).byteLength, jpeg.length)
+  check('unrelated lines survive export and re-parse', roundTripped.note, 'keep me')
+  check('the round trip adds no second photo line', roundTripped.unknownLines.filter((l) => getPropertyName(l) === 'PHOTO').length, 1)
+  check('the round trip adds no second birthday line', roundTripped.unknownLines.filter((l) => getPropertyName(l) === 'BDAY').length, 1)
+}
+
+console.log('\n== media: count and store removal ==')
+{
+  const photoLine = 'PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ'
+  const contacts = [
+    plainContact({ id: 'm1', unknownLines: [`BDAY:1990-01-01`, photoLine] }),
+    plainContact({ id: 'm2', unknownLines: ['BDAY:1991-02-02'] }),
+    plainContact({ id: 'm3', unknownLines: [photoLine] }),
+    plainContact({ id: 'm4', unknownLines: ['UID:plain'] }),
+  ]
+  check('countMediaRemovals counts photos', countMediaRemovals(contacts, { photos: true }), 2)
+  check('countMediaRemovals counts birthdays', countMediaRemovals(contacts, { birthdays: true }), 2)
+  check('countMediaRemovals counts the union once per contact', countMediaRemovals(contacts, { photos: true, birthdays: true }), 3)
+  check('countMediaRemovals with nothing ticked is zero', countMediaRemovals(contacts, {}), 0)
+  check('countMediaRemovals tolerates null contacts', countMediaRemovals(null, { photos: true }), 0)
+  check('countMediaRemovals tolerates null options', countMediaRemovals(contacts, null), 0)
+
+  const many = Array.from({ length: 5000 }, (_, i) =>
+    plainContact({ id: `many-${i}`, unknownLines: i % 2 === 0 ? ['BDAY:1990-01-01'] : [] })
+  )
+  const manyStart = Date.now()
+  check('countMediaRemovals scans 5000 contacts', countMediaRemovals(many, { birthdays: true }), 2500)
+  check('countMediaRemovals is fast with 5000 contacts', Date.now() - manyStart < 2000, true)
+
+  const fixture = parseVCardFile(readFileSync(new NodeURL('../examples/media.vcf', import.meta.url), 'utf8'))
+  const fixtureBirthdays = fixture.contacts.map((c) => getBirthday(c).kind)
+  const fixturePhotos = fixture.contacts.map((c) => getPhotoInfo(c).kind)
+  check('the media fixture has twelve contacts', fixture.contacts.length, 12)
+  check('the media fixture has no parse warnings', fixture.warnings.length, 0)
+  check('the media fixture covers two full birthdays', fixtureBirthdays.filter((k) => k === 'date').length, 2)
+  check('the media fixture covers three no-year birthdays', fixtureBirthdays.filter((k) => k === 'noyear').length, 3)
+  check('the media fixture covers an unusual birthday', fixtureBirthdays.filter((k) => k === 'unusual').length, 1)
+  check('the media fixture covers three embedded photos', fixturePhotos.filter((k) => k === 'embedded').length, 3)
+  check('the media fixture covers a linked photo', fixturePhotos.filter((k) => k === 'link').length, 1)
+  check('the media fixture covers two rejected photos', fixturePhotos.filter((k) => k === 'invalid').length, 2)
+
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+  const storeText =
+    vcard('Media One', `BDAY:1990-01-01\n${photoLine}\nEMAIL:one@example.com\n`) +
+    vcard('Media Two', 'BDAY:1991-02-02\nEMAIL:two@example.com\n') +
+    vcard('Media Keep', `BDAY:1992-03-03\n${photoLine}\n`)
+  await loadFiles([new FakeFile('media-store.vcf', storeText)])
+  const storeFile = get(files).find((f) => f.name === 'media-store.vcf')
+  const [one, two, keep] = storeFile.contacts
+  const rawOne = one.raw
+  history.clear()
+  let notifications = 0
+  const unsubscribe = files.subscribe(() => notifications++)
+  notifications = 0
+  const changed = removeMediaFields(storeFile.id, [one.id, two.id], { photos: true, birthdays: true })
+  unsubscribe()
+  const after = get(files).find((f) => f.id === storeFile.id)
+  const afterOne = after.contacts.find((c) => c.id === one.id)
+  const afterTwo = after.contacts.find((c) => c.id === two.id)
+  const afterKeep = after.contacts.find((c) => c.id === keep.id)
+
+  check('removeMediaFields reports the changed contact count', changed, 2)
+  check('removeMediaFields performs one files update', notifications, 1)
+  check('removeMediaFields removes the selected photo', getPhotoInfo(afterOne).kind, 'none')
+  check('removeMediaFields removes the selected birthday', getBirthday(afterOne).kind, 'none')
+  check('removeMediaFields removes the second birthday', getBirthday(afterTwo).kind, 'none')
+  check('removeMediaFields marks changed contacts edited', afterOne.edited === true && afterTwo.edited === true, true)
+  check('removeMediaFields keeps the original raw snapshot', afterOne.raw, rawOne)
+  check('removeMediaFields keeps unrelated fields', afterOne.email[0]?.value, 'one@example.com')
+  check('removeMediaFields leaves unselected contacts as the same object', afterKeep, keep)
+  check('removeMediaFields leaves unselected photos alone', getPhotoInfo(afterKeep).kind, 'embedded')
+  check('removeMediaFields makes the file dirty', isDirty(after), true)
+  check('removeMediaFields creates one undo step', history.canUndo(), true)
+  undo()
+  const undone = get(files).find((f) => f.id === storeFile.id)
+  check('undo restores the removed photo', getPhotoInfo(undone.contacts.find((c) => c.id === one.id)).kind, 'embedded')
+  check('undo restores the removed birthday', getBirthday(undone.contacts.find((c) => c.id === one.id)).kind, 'date')
+  redo()
+  const redone = get(files).find((f) => f.id === storeFile.id)
+  check('redo removes the photo again', getPhotoInfo(redone.contacts.find((c) => c.id === one.id)).kind, 'none')
+
+  check('removeMediaFields with no fields selected changes nothing', removeMediaFields(storeFile.id, [keep.id], {}), 0)
+  check('removeMediaFields with no ids changes nothing', removeMediaFields(storeFile.id, [], { photos: true }), 0)
+  check('removeMediaFields ignores an unknown file', removeMediaFields('missing-file', [one.id], { photos: true }), 0)
+  check('removeMediaFields tolerates a null options object', removeMediaFields(storeFile.id, [keep.id], null), 0)
+
+  const protoFile = await (async () => {
+    await loadFiles([new FakeFile('media-proto.vcf', vcard('Proto Media', '__proto__.BDAY:1990-01-01\n__proto__.PHOTO:data:image/png;base64,AAAA\n'))])
+    return get(files).find((f) => f.name === 'media-proto.vcf')
+  })()
+  const protoChanged = removeMediaFields(protoFile.id, [protoFile.contacts[0].id], { photos: true, birthdays: true })
+  check('removeMediaFields handles __proto__ lines', protoChanged, 1)
+  check('removeMediaFields does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

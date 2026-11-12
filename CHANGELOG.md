@@ -1,5 +1,18 @@
 # Changelog
 
+## v0.15.0
+
+- Expanded contacts now show their **Birthday** and **Photo**.
+- Birthday accepts `YYYY-MM-DD`, `YYYYMMDD`, `--MM-DD`, `--MMDD`, and Apple's `1604-MM-DD` no-year placeholder (also `1604MMDD`). The placeholder is treated as no year. Anything else, including a time suffix, is shown read-only as unusual text and is left untouched.
+- The inline editor has a date input with **No year** and **Remove birthday**. Saving writes one canonical `BDAY` line (`YYYY-MM-DD` or `--MM-DD`) and removes every old birthday line.
+- The editor's photo picker accepts JPEG, PNG, and WebP up to 10 MB, resizes the longest side to 512 pixels, and saves a JPEG at quality 0.85 on a white background. **Remove photo** takes effect on Save.
+- Embedded JPEG, PNG, GIF, and WebP photos are decoded from their bytes and shown as a local Blob thumbnail only when the row is expanded. Photos over 5 MB, invalid base64, non-image bytes, and SVG show **Photo cannot be shown.**
+- `PHOTO;VALUE=uri` and bare `http(s)` links show **Linked photo (not loaded)** and are never fetched.
+- The file-actions menu has **Remove photos or birthdays…**. Both checkboxes start unticked, nothing changes until you choose a field and confirm, and the dialog shows the affected contact count for selected contacts or the whole file.
+- Removals use one atomic `files.update`: only contacts that had the selected lines are replaced and marked edited, the pre-edit source snapshot stays unchanged, the file becomes dirty, and one undo step restores everything.
+- Added `examples/media.vcf` with every birthday form, an unusual birthday, a 2.1/3.0/4.0 embedded photo, a grouped photo, a link, invalid base64, and an SVG.
+- Added `npm run verify` checks for date/photo parsing, byte sniffing, base64 and data URIs, size limits, write/remove/round-trip, 5000-contact counting, undo/dirty state, and the new fixture.
+
 ## v0.14.0
 
 - The batch bar now has **Export selected (N)**. It downloads a vCard 3.0 file containing only the checked contacts, in the file list's order — not the order they were selected.

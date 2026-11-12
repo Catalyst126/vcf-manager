@@ -34,6 +34,17 @@ export function formatCategoriesLine(names) {
   return `CATEGORIES:${(names ?? []).map(escapeValue).join(',')}`
 }
 
+/** Serialize one canonical birthday value (YYYY-MM-DD or --MM-DD). */
+export function formatBirthdayLine(value) {
+  return `BDAY:${value}`
+}
+
+/** Serialize one JPEG photo as the required vCard 3.0 line. The writer folds
+ * it with every other line when the contact is exported. */
+export function formatPhotoLine(base64) {
+  return `PHOTO;ENCODING=b;TYPE=JPEG:${base64}`
+}
+
 // N/ADR pack several components into one value separated by unescaped ';'.
 // Each component's own content must be escaped first so a real semicolon or
 // comma inside e.g. a street address doesn't get mistaken for a separator.

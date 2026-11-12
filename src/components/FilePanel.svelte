@@ -6,6 +6,7 @@
   import BatchEditModal from './BatchEditModal.svelte'
   import GroupEditModal from './GroupEditModal.svelte'
   import DuplicatesModal from './DuplicatesModal.svelte'
+  import RemoveFieldsModal from './RemoveFieldsModal.svelte'
   import {
     requestCloseFile,
     isDirty,
@@ -23,6 +24,7 @@
     addMissingUids,
     setGroupsForSelected,
     addGroupToUngrouped,
+    removeMediaFields,
   } from '../lib/file-state.js'
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { findDuplicateGroups } from '../lib/duplicates.js'
@@ -47,6 +49,7 @@
   let ungroupedEditOpen = false
   let duplicatesOpen = false
   let duplicateGroupsCount = 0
+  let removeFieldsOpen = false
 
   function exportFile() {
     exportOpenFile(file)
@@ -71,6 +74,7 @@
     ungroupedEditOpen = false
     duplicatesOpen = false
     duplicateGroupsCount = 0
+    removeFieldsOpen = false
   }
   $: if (
     groupFilter &&
@@ -127,6 +131,7 @@
   $: selectedIds = [...sel]
   $: selectedExport = buildSelectedExport(file, sel)
   $: selectedContacts = selectedExport.contacts
+  $: selectedFileContacts = file.contacts.filter((c) => sel.has(c.id))
   $: allVisibleSelected = visible.length > 0 && visible.every((c) => sel.has(c.id))
   $: otherFiles = $files.filter((f) => f.id !== file.id)
 
@@ -182,6 +187,16 @@
   function openDuplicates() {
     uidMenuOpen = false
     duplicatesOpen = true
+  }
+
+  function openRemoveFields() {
+    uidMenuOpen = false
+    removeFieldsOpen = true
+  }
+
+  function applyRemoveFields(options) {
+    removeMediaFields(file.id, options.contactIds, options)
+    removeFieldsOpen = false
   }
 
   onMount(() => {
@@ -266,7 +281,7 @@
         class="menu-btn"
         class:active={uidMenuOpen}
         on:click={toggleActionsMenu}
-        disabled={file.contacts.length < 2 && missingUidCount === 0 && ungroupedCount === 0}
+        disabled={file.contacts.length === 0}
         aria-label="File actions"
         aria-haspopup="menu"
         aria-expanded={uidMenuOpen}
@@ -278,6 +293,9 @@
         <div class="menu" role="menu">
           <button class="menu-item" role="menuitem" on:click={openDuplicates}>
             Find duplicates ({duplicateGroupsCount} groups)
+          </button>
+          <button class="menu-item" role="menuitem" on:click={openRemoveFields}>
+            Remove photos or birthdays…
           </button>
           {#if missingUidCount > 0}
             <button class="menu-item" role="menuitem" on:click={doAddMissingUids}>
@@ -355,6 +373,15 @@
 
   {#if duplicatesOpen}
     <DuplicatesModal file={file} onClose={() => (duplicatesOpen = false)} />
+  {/if}
+
+  {#if removeFieldsOpen}
+    <RemoveFieldsModal
+      fileContacts={file.contacts}
+      selectedContacts={selectedFileContacts}
+      onApply={applyRemoveFields}
+      onCancel={() => (removeFieldsOpen = false)}
+    />
   {/if}
 
   <div class="list" bind:this={listEl} data-file-id={file.id}>

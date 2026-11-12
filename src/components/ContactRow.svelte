@@ -1,7 +1,9 @@
 <script>
+  import { onDestroy } from 'svelte'
   import ContactEditor from './ContactEditor.svelte'
   import { updateContact, selection, toggleSelect } from '../lib/file-state.js'
   import { getCategories } from '../lib/categories.js'
+  import { getBirthday, getPhotoInfo } from '../lib/media-fields.js'
 
   export let contact
   export let fileId
@@ -9,9 +11,31 @@
   let open = false
   let showRaw = false
   let editing = false
+  let photoUrl = ''
+  let photoBytes = null
 
   $: isSelected = $selection.get(fileId)?.has(contact.id) ?? false
   $: groups = getCategories(contact)
+  $: birthday = getBirthday(contact)
+  $: photo = open ? getPhotoInfo(contact) : { kind: 'none', bytes: null, mimeType: '' }
+
+  $: {
+    if (!open || photo.kind !== 'embedded' || !photo.bytes) {
+      if (photoUrl) {
+        URL.revokeObjectURL(photoUrl)
+        photoUrl = ''
+        photoBytes = null
+      }
+    } else if (photo.bytes !== photoBytes) {
+      if (photoUrl) URL.revokeObjectURL(photoUrl)
+      photoUrl = URL.createObjectURL(new Blob([photo.bytes], { type: photo.mimeType }))
+      photoBytes = photo.bytes
+    }
+  }
+
+  onDestroy(() => {
+    if (photoUrl) URL.revokeObjectURL(photoUrl)
+  })
 
   function startEdit() {
     open = true
@@ -81,6 +105,27 @@
           {/if}
           {#if contact.title}
             <div class="field"><span class="label">Title</span><span class="value">{contact.title}</span></div>
+          {/if}
+
+          {#if birthday.kind === 'date'}
+            <div class="field"><span class="label">Birthday</span><span class="value">{birthday.canonical}</span></div>
+          {:else if birthday.kind === 'noyear'}
+            <div class="field"><span class="label">Birthday</span><span class="value">{birthday.display}</span></div>
+          {:else if birthday.kind === 'unusual'}
+            <div class="field wide"><span class="value">{birthday.display}</span></div>
+          {/if}
+
+          {#if photo.kind === 'embedded'}
+            <div class="field wide photo-field">
+              <span class="label">{photo.display}</span>
+              {#if photoUrl}
+                <img class="thumb" src={photoUrl} alt={`Photo of ${contact.fn}`} />
+              {/if}
+            </div>
+          {:else if photo.kind === 'link'}
+            <div class="field wide"><span class="label">Photo</span><span class="value">Linked photo (not loaded)</span></div>
+          {:else if photo.kind === 'invalid'}
+            <div class="field wide"><span class="label">Photo</span><span class="value">Photo cannot be shown.</span></div>
           {/if}
 
           {#each contact.tel as t (t.id)}
@@ -299,6 +344,19 @@
   .mono {
     font-family: var(--font-mono);
     font-size: 13px;
+  }
+
+  .photo-field {
+    gap: 6px;
+  }
+
+  .thumb {
+    width: 96px;
+    height: 96px;
+    object-fit: cover;
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    background: var(--panel);
   }
 
   .raw-toggle {

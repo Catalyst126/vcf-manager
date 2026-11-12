@@ -29,8 +29,8 @@ function unfoldLines(text) {
 
 function parseParams(paramsRaw) {
   // paramsRaw looks like ";TYPE=CELL,PREF" or ";CELL;PREF" (2.1 style) or
-  // ";TYPE=cell" (4.0 lowercase). Returns { type: 'cell, pref', encoding, charset }
-  const out = { type: '', encoding: '', charset: '' }
+  // ";TYPE=cell" (4.0 lowercase). Returns { type, encoding, charset, valueType }.
+  const out = { type: '', encoding: '', charset: '', valueType: '' }
   if (!paramsRaw) return out
   const parts = paramsRaw.split(';').filter(Boolean)
   const types = []
@@ -49,6 +49,8 @@ function parseParams(paramsRaw) {
       out.encoding = val.toLowerCase()
     } else if (key === 'CHARSET') {
       out.charset = val
+    } else if (key === 'VALUE') {
+      out.valueType = val.toLowerCase()
     }
   }
   out.type = types.join(', ')
@@ -269,6 +271,40 @@ export function parseCategoriesLine(line) {
   if (!isCategoriesLine(line)) return []
   const colon = line.indexOf(':')
   return splitEscaped(line.slice(colon + 1), ',').map(unescapeValue)
+}
+
+/** True when a raw line is a BDAY property, optionally grouped and/or with
+ * parameters. The name is matched case-insensitively. */
+export function isBirthdayLine(line) {
+  return getPropertyName(line) === 'BDAY'
+}
+
+/** The raw value of a BDAY line, or '' for a line that isn't BDAY. */
+export function parseBirthdayLine(line) {
+  if (!isBirthdayLine(line)) return ''
+  const colon = line.indexOf(':')
+  return line.slice(colon + 1).trim()
+}
+
+/** True when a raw line is a PHOTO property, optionally grouped and/or with
+ * parameters. The name is matched case-insensitively. */
+export function isPhotoLine(line) {
+  return getPropertyName(line) === 'PHOTO'
+}
+
+/** Parse the parameters and value of a PHOTO line. Returns null for a line
+ * that isn't PHOTO. Whether the value is data, a link, or invalid is decided
+ * by media-fields.js. */
+export function parsePhotoLine(line) {
+  if (!isPhotoLine(line)) return null
+  const parsed = parseLine(line)
+  if (!parsed) return null
+  return {
+    value: parsed.value.trim(),
+    encoding: parsed.params.encoding,
+    type: parsed.params.type,
+    valueType: parsed.params.valueType,
+  }
 }
 
 /** Parse a full .vcf file's text into { contacts, warnings }. */

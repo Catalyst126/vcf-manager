@@ -64,11 +64,13 @@ parser/writer:
 
   unknownLines: ['BDAY:1990-01-01', 'PHOTO;ENCODING=b;TYPE=JPEG:...', ...],
   // ^ verbatim lines for any property the app doesn't model. Exists purely
-  // so export never silently drops data. Never shown in the structured
-  // edit UI — only visible via "Show original source", and passed straight
-  // through by the writer. See "Deviations from the spec" #3.
+  // so export never silently drops data. Never edited as generic fields —
+  // only visible via "Show original source" (plus the purpose-built Birthday
+  // and Photo views) and passed straight through by the writer. See
+  // "Deviations from the spec" #3.
   // CATEGORIES lives here too: categories.js reads and rewrites those lines
   // through parser/writer helpers, but the contact shape stays unchanged.
+  // BDAY and PHOTO do the same through media-fields.js.
 
   raw: 'BEGIN:VCARD\n...\nEND:VCARD', // the ORIGINAL block, unfolded but
   // otherwise untouched, captured once at parse time and never rewritten.
@@ -121,6 +123,12 @@ src/
                        get/set, case-insensitive dedupe, add/remove/replace,
                        and per-file group counts. Raw syntax stays in the
                        parser/writer.
+    media-fields.js   Pure birthday/photo logic over BDAY/PHOTO lines in
+                       unknownLines: all accepted date forms (including the
+                       1604 no-year placeholder), validation, JPEG/PNG/GIF/
+                       WebP byte sniffing, base64/data-URI decoding, the
+                       5 MB display cap, and canonical write/remove helpers.
+                       Raw syntax stays in the parser/writer.
     settings.js       localStorage-backed settings (currently just dragAction).
     download.js       The one DOM-touching helper split out of file-state.js:
                        triggers a browser file-save via a throwaway <a download>.
@@ -155,15 +163,23 @@ src/
                         only-B, filter, expandable rows. Read-only.
     ContactDiff.svelte  Field-by-field diff table for one pair (or one contact
                         against a missing side).
+    RemoveFieldsModal.svelte  Bulk photo/birthday removal window: unticked by
+                        default, selected/all scope, live affected count, and
+                        one confirmed store call.
     FilePanel.svelte    Per-file list: text + group filters, selection bar,
                          full and selected-only export buttons, file-actions
                          menu, group operations, and the SortableJS instance
                          (drag source + drop target).
     ContactRow.svelte   One contact: checkbox, drag handle, group badges,
                          expand/collapse, read-only detail grid OR
-                         <ContactEditor>, raw-source toggle.
+                         <ContactEditor>, raw-source toggle. Expands photos
+                         into a Blob URL only while open, and revokes it on
+                         collapse/destroy.
     ContactEditor.svelte  The inline edit form. Owns its own draft (a
-                           structuredClone of the contact) until Save.
+                           structuredClone of the contact) until Save. Also
+                           owns the birthday/photo controls: validation, the
+                           No year flag, canvas resize + JPEG encode, and
+                           removal buttons that take effect on Save.
   routes/
     index.svelte      Top-level layout: Toolbar + DropConfirm + CloseConfirm +
                        either one FilePanel (tabs mode) or N side-by-side
@@ -179,6 +195,9 @@ examples/
   duplicates.vcf     Duplicate fixture: exact copies, shared email, name and
                       phone, note conflict, chained group, and non-matches
                       (different UIDs, empty names, name-only opt-in pair).
+  media.vcf          Birthday/photo fixture: every accepted date form, an
+                      unusual birthday, 2.1/3.0/4.0 embedded photos, a grouped
+                      photo, a link, invalid base64, and an SVG.
 ```
 
 ## Parser (`vcard-parser.js`)
@@ -226,7 +245,43 @@ way.
 
 The parser also exports CATEGORIES-line recognition/parsing helpers, and the
 writer exports `formatCategoriesLine()`. `categories.js` uses those helpers,
-so raw vCard syntax never leaks into the store or UI code.
+so raw vCard syntax never leaks into the store or UI code. BDAY and PHOTO work
+the same way: `isBirthdayLine` / `parseBirthdayLine` and `isPhotoLine` /
+`parsePhotoLine` live in the parser, `formatBirthdayLine` / `formatPhotoLine`
+in the writer, and `media-fields.js` owns the field semantics.
+
+## Birthday and photo fields (`media-fields.js`)
+
+`BDAY` and `PHOTO` deliberately stay in `unknownLines` instead of becoming
+modeled fields, for the same reason as CATEGORIES: the app must never drop or
+rewrite an input form it doesn't understand.
+
+- `getBirthday(contact)` reads the first BDAY line, tolerates a group prefix,
+  parameters, and any case, and returns `none` / `date` / `noyear` /
+  `unusual`. Accepted values are `YYYY-MM-DD`, `YYYYMMDD`, `--MM-DD`,
+  `--MMDD`, and Apple's `1604-MM-DD` / `1604MMDD` no-year placeholder. A real
+  calendar date is required (29 February only in a leap year); anything else
+  is shown read-only as unusual text and left untouched.
+- `setBirthday()` removes every BDAY line and adds one canonical line.
+  `removeBirthday()` drops them all. The exported value is always
+  `YYYY-MM-DD` or `--MM-DD`.
+- `getPhotoInfo(contact)` reads the first PHOTO line. A `VALUE=uri` parameter
+  or an `http(s)://` value is a link: it is shown as "Linked photo (not
+  loaded)" and is never fetched. Otherwise the value is decoded as base64
+  (with or without a `data:` prefix) and accepted only if it is at most 5 MB
+  and its magic bytes are JPEG, PNG, GIF, or WebP. Invalid base64, non-image
+  bytes, SVG, and oversized input all produce "Photo cannot be shown."
+- `setPhoto()` accepts JPEG bytes only (the editor always re-encodes to JPEG),
+  removes every old PHOTO line, and writes one `PHOTO;ENCODING=b;TYPE=JPEG:`
+  line. `removePhoto()` drops them all.
+- `countMediaRemovals()` implements the bulk dialog's live count: a contact
+  counts once if it has at least one of the ticked line kinds.
+
+`ContactRow.svelte` turns decoded bytes into a Blob URL only while the row is
+expanded and revokes it on collapse and destroy. `ContactEditor.svelte` owns
+the date input, the No year flag, canvas resizing (longest side 512, white
+background, JPEG quality 0.85), the 10 MB upload cap, and the removal buttons,
+which change the draft and take effect on Save.
 
 ## State flow
 
@@ -238,7 +293,7 @@ always go through one of these functions:
 `loadFiles` · `createNewFile` · `createFileFromContacts` · `closeFile` ·
 `setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
 `batchRemove` · `batchSetField` · `setGroupsForSelected` ·
-`addGroupToUngrouped` · `toggleSelect` ·
+`addGroupToUngrouped` · `removeMediaFields` · `toggleSelect` ·
 `setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
 `mergeContacts` · `removeDuplicateCopies` · `mergeDuplicateGroups` ·
 `requestDrop` / `resolveDrop` · `markExported` ·
@@ -254,6 +309,13 @@ history, dirty state and selection untouched.
 listed in `MUTATING_OPERATIONS`.** The registry lives in `file-state.js`;
 `npm run verify` fails when an exported mutating function is missing from it,
 and runs a full undo/redo scenario for every name it contains.
+
+`removeMediaFields(fileId, contactIds, { photos, birthdays })` is one atomic
+`files.update` for the bulk dialog. It only replaces contacts that actually
+carried a selected line (marking them `edited`), leaves every other contact
+object untouched, bumps the revision once, and therefore creates exactly one
+undo step. A call with nothing ticked, no ids, or an unknown file is a no-op
+and records no history.
 
 `createFileFromContacts(name, contacts)` is how the compare feature turns a
 kept-contact list into a real open file. It deep-clones every contact with a
@@ -276,10 +338,10 @@ is a derived store with the ids of the open files where that is true:
 - `createFileFromContacts` (a Compare cleanup result) is born dirty
   (`savedRevision: null`): that content was never exported.
 - Every mutation in this file — edit, copy, move, remove, batch field, group
-  change, UID repair, merge, duplicate deletion — bumps `revision` in the
-  same atomic `files.update` as the data change, and only when something
-  actually changed (a no-op group operation leaves the file clean). A future
-  rename must bump it too; no rename operation exists today.
+  change, photo/birthday removal, UID repair, merge, duplicate deletion — bumps
+  `revision` in the same atomic `files.update` as the data change, and only
+  when something actually changed (a no-op group operation leaves the file
+  clean). A future rename must bump it too; no rename operation exists today.
 - Selection, filters, layout and settings never touch `revision`.
 - `exportOpenFile()` (in `export-file.js`) serializes, starts the download,
   then calls `markExported(fileId)`, which sets `savedRevision = revision`.
@@ -518,17 +580,22 @@ mode.
 
 ## Known limitations (honestly)
 
-- **No browser-based end-to-end tests.** This environment had no way to
-  drive a real browser (no Playwright/Puppeteer with a working browser
-  binary). Verification took two forms: (a) `npm run build` succeeding,
-  which catches Svelte compile errors and bad imports, and (b)
+- **No automated browser-based end-to-end tests.** There is still no
+  Playwright/Puppeteer suite. Verification takes three forms: (a)
+  `npm run build`, which catches Svelte compile errors and bad imports, (b)
   `scripts/verify-core-logic.mjs`, which exercises the parser, writer, and
   every `file-state.js` mutation directly in Node with `FileReader`/
-  `localStorage` stubbed. That script gives real confidence in the data
-  logic. It does **not** verify actual mouse-drag behavior, CSS layout, or
-  DOM event wiring — those were written carefully and reviewed, but never
-  clicked through in a real browser by an automated check. If something
-  visual seems off, that's the most likely place.
+  `localStorage` stubbed, and (c) manual click-through in the in-app browser.
+  v0.15.0's birthday/photo views, editor, bulk-removal window, undo, and
+  export were clicked through that way. Older flows, CSS layout, and actual
+  mouse-drag behavior remain review-only, and no automated suite covers them.
+- **Birthday/photo parsing is intentionally narrow.** Only the first BDAY and
+  first PHOTO line are displayed, while every matching line is replaced or
+  removed on write. Embedded photos must be base64 (with or without a
+  `data:` prefix) and JPEG/PNG/GIF/WebP; other encodings show "Photo cannot be
+  shown." The date input uses 2000 as its internal placeholder year for
+  no-year dates, and a literal 1604 birthday is treated as Apple's no-year
+  marker.
 - **No virtualization** — a file with, say, 2,000+ contacts will render
   2,000+ DOM rows in one panel. Fine for "a few hundred" per the spec;
   likely sluggish well beyond that.
@@ -575,7 +642,8 @@ writer/export, v0.8.0 missing-UID detection + repair, v0.9.0 file cleanup
 comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison, v0.10.0
 group management via CATEGORIES, v0.11.0 duplicate finder + merge, v0.12.0
 unsaved-changes warning (revision tokens + close/leave guards), v0.13.0
-undo/redo, v0.14.0 selected-contact export. There was
+undo/redo, v0.14.0 selected-contact export, v0.15.0 birthday + photo editing
+and optional bulk removal. There was
 no dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.
