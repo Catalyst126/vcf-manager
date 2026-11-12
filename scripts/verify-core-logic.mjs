@@ -181,6 +181,69 @@ END:VCARD
   check('folded NOTE unfolds back to the exact original', parseVCardFile(foldOut).contacts[0].note === longNote)
 }
 
+console.log('\n== parser + writer: property groups and X-ABLabel ==')
+{
+  // Apple-style card: every property is prefixed with an itemN. group, and a
+  // phone/email/address/URL is followed by its itemN.X-ABLabel line.
+  const grouped = `BEGIN:VCARD
+VERSION:3.0
+FN:Grouped Name
+N:Name;Grouped;;;
+item1.TEL;type=pref:+1 555 0100
+item1.X-ABLabel:_$!<Mobile>!$_
+item2.EMAIL;type=INTERNET:grouped@example.com
+item2.X-ABLabel:Home
+item3.ADR;type=HOME:;;1 Main St;Springfield;IL;62704;USA
+item3.X-ABLabel:Home
+item4.URL:https://example.com/me
+item4.X-ABLabel:Work
+item5.X-ABDATE:2024-01-02
+item5.X-ABLabel:Anniversary
+END:VCARD
+`
+  const c = parseVCardFile(grouped).contacts[0]
+
+  check('a property-group-prefixed TEL reaches contact.tel', c.tel.length, 1)
+  check('the grouped TEL keeps its value', c.tel[0]?.value, '+1 555 0100')
+  check('the grouped TEL keeps its type', c.tel[0]?.type, 'pref')
+  check('item1.X-ABLabel becomes the TEL label', c.tel[0]?.label, '_$!<Mobile>!$_')
+  check('a grouped EMAIL is linked to its X-ABLabel', c.email[0]?.label, 'Home')
+  check('a grouped ADR is linked to its X-ABLabel', c.adr[0]?.label, 'Home')
+  check('a grouped URL reaches contact.url', c.url[0]?.value, 'https://example.com/me')
+  check('the grouped URL keeps its label', c.url[0]?.label, 'Work')
+  check('grouped modeled properties are no longer unknown lines', c.unknownLines.length, 0)
+  check(
+    'an X-ABLabel with no modeled target stays a custom field',
+    c.custom.some((x) => x.key === 'X-ABDATE'),
+    true
+  )
+
+  const out = serializeVCardFile([c])
+  check(
+    'a labeled TEL is exported immediately followed by its group label',
+    out.includes('item1.TEL;TYPE=PREF:+1 555 0100\r\nitem1.X-ABLabel:_$!<Mobile>!$_')
+  )
+  check(
+    'labels with no modeled target keep their group',
+    out.includes('item5.X-ABDATE:2024-01-02\r\nitem5.X-ABLabel:Anniversary')
+  )
+
+  const r = parseVCardFile(out).contacts[0]
+  check('the label round-trips through export and reparse', r.tel[0]?.label, '_$!<Mobile>!$_')
+  check('export does not duplicate the grouped TEL', r.tel.length, 1)
+
+  // Two cards both using item1 for different properties, as a duplicate merge
+  // would combine. Their labels must not end up in the same group.
+  const a = parseVCardFile(vcard('A', 'item1.TEL;TYPE=CELL:555-0101\nitem1.X-ABLabel:Mobile\n')).contacts[0]
+  const b = parseVCardFile(vcard('B', 'item1.EMAIL;TYPE=HOME:work@example.com\nitem1.X-ABLabel:Work\n')).contacts[0]
+  const combinedOut = serializeVCardFile([{ ...a, email: b.email }])
+  check(
+    'items merged from two cards that both reused item1 get distinct groups',
+    combinedOut.includes('item1.TEL;TYPE=CELL:555-0101\r\nitem1.X-ABLabel:Mobile') &&
+      combinedOut.includes('item2.EMAIL;TYPE=HOME:work@example.com\r\nitem2.X-ABLabel:Work')
+  )
+}
+
 console.log('\n== file-state: new file creation ==')
 {
   const id1 = createNewFile()

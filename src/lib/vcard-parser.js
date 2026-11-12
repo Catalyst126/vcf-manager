@@ -55,16 +55,21 @@ function parseParams(paramsRaw) {
   return out
 }
 
-/** Parse a single "KEY[;params]:value" line into { key, params, value }. */
+/** Parse a single "KEY[;params]:value" line into { key, group, params, value }.
+ * A property-group prefix (item1.TEL) is split off the name: the group carries
+ * no data on its own, but it is what links a property to its X-ABLabel line. */
 function parseLine(line) {
   const idx = line.indexOf(':')
   if (idx === -1) return null
   const left = line.slice(0, idx)
   const value = line.slice(idx + 1)
   const semi = left.indexOf(';')
-  const key = (semi === -1 ? left : left.slice(0, semi)).trim()
+  const namePart = semi === -1 ? left : left.slice(0, semi)
   const paramsRaw = semi === -1 ? '' : left.slice(semi)
-  return { key, params: parseParams(paramsRaw), value }
+  const dot = namePart.indexOf('.')
+  const group = dot === -1 ? '' : namePart.slice(0, dot).trim()
+  const key = (dot === -1 ? namePart : namePart.slice(dot + 1)).trim()
+  return { key, group, params: parseParams(paramsRaw), value }
 }
 
 /** Reverse of the writer's escapeValue: \\ \, \; \n -> their literal chars.
@@ -139,6 +144,8 @@ function parseContactBlock(lines, rawText) {
   const url = []
   const custom = []
   const unknownLines = []
+  const groupItems = new Map() // itemN group prefix -> the modeled item created for it
+  const pendingLabels = [] // itemN.X-ABLabel lines, resolved once every item exists
 
   for (const line of lines) {
     if (/^VERSION:/i.test(line)) {
@@ -152,20 +159,42 @@ function parseContactBlock(lines, rawText) {
     }
     const keyLower = parsed.key.toLowerCase()
 
+    if (keyLower === 'x-ablabel' && parsed.group) {
+      pendingLabels.push(parsed)
+      continue
+    }
+
+    let modeledItem = null
     if (keyLower === 'tel') {
-      tel.push({ id: newId('tel'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type })
+      modeledItem = { id: newId('tel'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type }
+      tel.push(modeledItem)
     } else if (keyLower === 'email') {
-      email.push({ id: newId('email'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type })
+      modeledItem = { id: newId('email'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type }
+      email.push(modeledItem)
     } else if (keyLower === 'url') {
-      url.push({ id: newId('url'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type })
+      modeledItem = { id: newId('url'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type }
+      url.push(modeledItem)
     } else if (keyLower === 'adr') {
       const parts = splitAdr(parsed.value)
-      adr.push({ id: newId('adr'), type: parsed.params.type, ...parts, display: adrToDisplay(parts) })
+      modeledItem = { id: newId('adr'), type: parsed.params.type, ...parts, display: adrToDisplay(parts) }
+      adr.push(modeledItem)
     } else if (parsed.key.toUpperCase().startsWith('X-')) {
-      custom.push({ id: newId('x'), key: parsed.key, value: unescapeValue(parsed.value.trim()) })
+      custom.push({ id: newId('x'), key: parsed.key, group: parsed.group, value: unescapeValue(parsed.value.trim()) })
     } else if (!SIMPLE_MODELED_KEYS.has(keyLower)) {
       unknownLines.push(line)
     }
+    if (modeledItem && parsed.group) groupItems.set(parsed.group, modeledItem)
+  }
+
+  // Apple-style labels: item1.TEL is followed by item1.X-ABLabel:Mobile. The
+  // label belongs to that property, not to the custom-field list. A label with
+  // no modeled target (e.g. item5.X-ABDATE) stays a custom field so its group
+  // link survives export.
+  for (const label of pendingLabels) {
+    const value = unescapeValue(label.value.trim())
+    const target = value ? groupItems.get(label.group) : null
+    if (target) target.label = value
+    else custom.push({ id: newId('x'), key: label.key, group: label.group, value })
   }
 
   // Well-behaved simple fields: let cozy-vcard handle these (it copes with

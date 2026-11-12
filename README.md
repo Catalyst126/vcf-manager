@@ -27,6 +27,8 @@ an honest list of where this build deviates from the original spec and why
 
 `cozy-vcard` is used for the fields it handles well (FN, N, ORG, TITLE, NOTE — including quoted-printable/charset decoding). Testing showed it silently drops any `TEL`/`EMAIL`/`URL` line with no `TYPE` parameter (e.g. a bare `TEL:555-1234`) and drops all `X-` custom lines outright. Since the project's requirement is "never silently drop a field," `src/lib/vcard-parser.js` parses those four groups directly from the raw, unfolded lines instead and only leans on `cozy-vcard` for the simple fields it doesn't mishandle.
 
+Apple-style property groups are handled too: `item1.TEL` is split from its group prefix and parsed as a normal phone, its `item1.X-ABLabel` becomes that field's label, and the writer re-emits each labeled field under a freshly numbered group (`item1`, `item2`, …) so labels cannot cross-wire after a merge.
+
 ## Structure
 
 ```

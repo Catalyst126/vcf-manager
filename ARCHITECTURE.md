@@ -53,11 +53,14 @@ parser/writer:
   n: { family, given, additional, prefix, suffix },  // all strings
   org: '', title: '', nickname: '', note: '',
 
-  tel:   [{ id, value, type }],   // type is a free-text string like "cell, pref"
-  email: [{ id, value, type }],
-  url:   [{ id, value, type }],
-  adr:   [{ id, type, poBox, ext, street, city, region, postalCode, country, display }],
-  custom: [{ id, key, value }],   // X- fields, key includes the "X-" prefix
+  tel:   [{ id, value, type, label? }],   // type is a free-text string like "cell, pref";
+  email: [{ id, value, type, label? }],   // label? comes from an Apple-style
+  url:   [{ id, value, type, label? }],   // itemN.X-ABLabel line
+  adr:   [{ id, type, poBox, ext, street, city, region, postalCode, country, display, label? }],
+  custom: [{ id, key, value, group? }],   // X- fields, key includes the "X-" prefix;
+                                          // group? is the itemN prefix, kept so an
+                                          // unmodeled grouped property stays linked
+                                          // to its X-ABLabel on export
 
   unknownLines: ['BDAY:1990-01-01', 'PHOTO;ENCODING=b;TYPE=JPEG:...', ...],
   // ^ verbatim lines for any property the app doesn't model. Exists purely
@@ -170,6 +173,13 @@ with the app's own `unescapeValue`/`splitEscaped` helpers.
 Property lines that don't match anything above (not one of the six simple
 fields, not tel/email/url/adr, not `X-*`) land verbatim in `unknownLines`.
 
+A property-group prefix (`item1.TEL`) is split off the property name, so
+grouped TEL/EMAIL/URL/ADR values reach their normal lists. A grouped
+`X-ABLabel` becomes the `label` of the item in the same group rather than a
+custom field, which is what keeps an Apple-style phone label attached to its
+phone. With no modeled target (e.g. `item5.X-ABDATE`) it stays a custom field
+with its group kept, so nothing is dropped.
+
 ## Writer (`vcard-writer.js`)
 
 A genuinely thin serializer, as the spec asked for — it does not call
@@ -184,6 +194,12 @@ A genuinely thin serializer, as the spec asked for — it does not call
 For anything captured in `unknownLines` at parse time, it re-emits that
 line **verbatim** (through the same folding pass, nothing else). That line
 keeps whatever parameter syntax it arrived with — see deviation #3 below.
+
+Items that carry a label are written as a pair with a freshly numbered group
+(`item1.TEL` immediately followed by `item1.X-ABLabel:`), so the label
+survives a round trip and two merged contacts that both used `item1` cannot
+cross-wire their labels. Custom-field group prefixes are renumbered the same
+way.
 
 The parser also exports CATEGORIES-line recognition/parsing helpers, and the
 writer exports `formatCategoriesLine()`. `categories.js` uses those helpers,

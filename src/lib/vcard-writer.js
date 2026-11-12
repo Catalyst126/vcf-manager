@@ -60,12 +60,26 @@ function foldLine(line) {
   return chunks.join(CRLF)
 }
 
-function propertyLine(key, params, value) {
-  return foldLine(`${key}${params ? `;${params}` : ''}:${value}`)
+function propertyLine(key, params, value, group) {
+  const name = group ? `${group}.${key}` : key
+  return foldLine(`${name}${params ? `;${params}` : ''}:${value}`)
 }
 
 function serializeContact(contact) {
   const out = ['BEGIN:VCARD', 'VERSION:3.0']
+
+  // Group prefixes are syntax glue, not data: each labeled field gets a fresh
+  // itemN in this card, so two merged cards that both used item1 cannot
+  // cross-wire their X-ABLabel lines.
+  let groupSeq = 0
+  const nextGroup = () => `item${++groupSeq}`
+  const customGroups = new Map()
+
+  function pushField(key, params, value, label) {
+    const group = label ? nextGroup() : ''
+    out.push(propertyLine(key, params, value, group))
+    if (label) out.push(propertyLine('X-ABLabel', null, escapeValue(label), group))
+  }
 
   out.push(propertyLine('FN', null, escapeValue(contact.fn)))
   out.push(
@@ -81,25 +95,30 @@ function serializeContact(contact) {
 
   for (const t of contact.tel) {
     const type = formatType(t.type)
-    out.push(propertyLine('TEL', type && `TYPE=${type}`, escapeValue(t.value)))
+    pushField('TEL', type && `TYPE=${type}`, escapeValue(t.value), t.label)
   }
   for (const e of contact.email) {
     const type = formatType(e.type)
-    out.push(propertyLine('EMAIL', type && `TYPE=${type}`, escapeValue(e.value)))
+    pushField('EMAIL', type && `TYPE=${type}`, escapeValue(e.value), e.label)
   }
   for (const a of contact.adr) {
     const type = formatType(a.type)
     const value = joinComponents([a.poBox, a.ext, a.street, a.city, a.region, a.postalCode, a.country])
-    out.push(propertyLine('ADR', type && `TYPE=${type}`, value))
+    pushField('ADR', type && `TYPE=${type}`, value, a.label)
   }
   for (const u of contact.url) {
     const type = formatType(u.type)
-    out.push(propertyLine('URL', type && `TYPE=${type}`, escapeValue(u.value)))
+    pushField('URL', type && `TYPE=${type}`, escapeValue(u.value), u.label)
   }
   if (contact.note) out.push(propertyLine('NOTE', null, escapeValue(contact.note)))
 
   for (const x of contact.custom) {
-    out.push(propertyLine(x.key, null, escapeValue(x.value)))
+    let group = ''
+    if (x.group) {
+      if (!customGroups.has(x.group)) customGroups.set(x.group, nextGroup())
+      group = customGroups.get(x.group)
+    }
+    out.push(propertyLine(x.key, null, escapeValue(x.value), group))
   }
 
   for (const rawLine of contact.unknownLines ?? []) {
