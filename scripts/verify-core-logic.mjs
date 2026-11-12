@@ -117,7 +117,16 @@ const {
   mergeContacts,
   removeDuplicateCopies,
   mergeDuplicateGroups,
+  isDirty,
+  dirtyFiles,
+  pendingClose,
+  requestCloseFile,
+  cancelClose,
+  confirmClose,
+  shouldWarnBeforeUnload,
+  layoutMode,
 } = await import('../src/lib/file-state.js')
+const { exportOpenFile } = await import('../src/lib/export-file.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
 const { matchContacts, normalizeText, normalizePhone, normalizeEmail, getUid } = await import(
   '../src/lib/contact-identity.js'
@@ -1158,6 +1167,227 @@ console.log('\n== settings persistence ==')
   updateSetting('dragAction', 'move')
   check('updateSetting updates the store', get(settings).dragAction === 'move')
   check('updateSetting persists to localStorage', JSON.parse(storageBacking['vcard-manager:settings']).dragAction === 'move')
+}
+
+console.log('\n== unsaved changes: revision tokens and the close dialog ==')
+{
+  // Last section, so resetting the store cannot affect any earlier check.
+  files.set([])
+
+  const find = (fileId) => get(files).find((f) => f.id === fileId)
+  const openClean = async (name, text) => {
+    await loadFiles([new FakeFile(name, text)])
+    return get(files).find((f) => f.name === name)
+  }
+
+  // ---- opened, new and built-from-contacts files ----
+  const opened = await openClean('unsaved.vcf', vcard('Una') + vcard('Vic'))
+  check('an opened file is clean', isDirty(opened), false)
+  check('an opened file has an integer revision token', Number.isInteger(opened.revision), true)
+  check('an opened file starts with savedRevision === revision', opened.savedRevision, opened.revision)
+
+  const emptyId = createNewFile()
+  check('a new empty file is clean', isDirty(find(emptyId)), false)
+
+  const cleaned = createFileFromContacts('unsaved (cleaned).vcf', opened.contacts)
+  check('a file built from contacts is dirty', isDirty(cleaned), true)
+  check('dirtyFiles lists exactly the dirty file ids', [...get(dirtyFiles)].join(','), cleaned.id)
+
+  // ---- one edit ----
+  const first = opened.contacts[0]
+  updateContact(opened.id, first.id, { ...first, fn: 'Una Edited', edited: true })
+  const edited = find(opened.id)
+  check('updateContact makes the file dirty', isDirty(edited), true)
+  check('updateContact sets a new revision token', edited.revision !== opened.revision, true)
+  check('updateContact leaves savedRevision alone', edited.savedRevision, opened.savedRevision)
+
+  // ---- export ----
+  let download = null
+  global.URL = {
+    createObjectURL: (blob) => {
+      download = { text: blob.text }
+      return 'blob:test'
+    },
+    revokeObjectURL: () => {},
+  }
+  global.Blob = class {
+    constructor(parts) {
+      this.text = String(parts[0])
+    }
+  }
+  global.document = {
+    createElement: () => ({
+      set download(value) {
+        download.name = value
+      },
+      click() {},
+    }),
+    body: { appendChild() {}, removeChild() {} },
+  }
+
+  check('exportOpenFile reports that it started a download', exportOpenFile(edited), true)
+  const exported = find(opened.id)
+  check('export makes the file clean', isDirty(exported), false)
+  check('export sets savedRevision to the current revision', exported.savedRevision, exported.revision)
+  check('export downloads under the file name', download.name, 'unsaved.vcf')
+  check('export downloads the serialized vCard text', download.text.includes('FN:Una Edited'), true)
+
+  // ---- selection and layout are not edits ----
+  toggleSelect(opened.id, first.id)
+  check('selecting contacts does not make a file dirty', isDirty(find(opened.id)), false)
+  layoutMode.set('sideBySide')
+  check('changing the layout does not make a file dirty', isDirty(find(opened.id)), false)
+  layoutMode.set('tabs')
+  clearSelection(opened.id)
+
+  // ---- a change after export ----
+  batchSetField(opened.id, [first.id], 'org', 'Acme')
+  const reEdited = find(opened.id)
+  check('a change after export makes the file dirty again', isDirty(reEdited), true)
+  check('the post-export token differs from the saved token', reEdited.revision !== reEdited.savedRevision, true)
+
+  exportOpenFile(reEdited)
+  check('exporting one file leaves another dirty file alone', [...get(dirtyFiles)].join(','), cleaned.id)
+  check('an exported file is not listed in dirtyFiles', get(dirtyFiles).has(opened.id), false)
+
+  // ---- every mutating operation dirties its file ----
+  const copySource = await openClean('copy-source.vcf', vcard('Copy Source'))
+  const copyTargetId = createNewFile()
+  batchCopyToFile(copySource.id, [copySource.contacts[0].id], copyTargetId)
+  check('batchCopyToFile makes a new empty target dirty', isDirty(find(copyTargetId)), true)
+  check('batchCopyToFile leaves the source clean', isDirty(find(copySource.id)), false)
+
+  const moveSource = await openClean('move-source.vcf', vcard('Move Source'))
+  const moveTarget = await openClean('move-target.vcf', vcard('Move Target'))
+  batchMoveToFile(moveSource.id, [moveSource.contacts[0].id], moveTarget.id)
+  check('batchMoveToFile makes the source dirty', isDirty(find(moveSource.id)), true)
+  check('batchMoveToFile makes the target dirty', isDirty(find(moveTarget.id)), true)
+
+  const removeFile = await openClean('remove.vcf', vcard('Removed One') + vcard('Removed Two'))
+  batchRemove(removeFile.id, [removeFile.contacts[0].id])
+  check('batchRemove makes the file dirty', isDirty(find(removeFile.id)), true)
+
+  const fieldFile = await openClean('field.vcf', vcard('Field Person'))
+  batchSetField(fieldFile.id, [fieldFile.contacts[0].id], 'title', 'Boss')
+  check('batchSetField makes the file dirty', isDirty(find(fieldFile.id)), true)
+
+  const uidFile = await openClean('uid.vcf', vcard('No Uid'))
+  addMissingUids(uidFile.id)
+  check('addMissingUids makes the file dirty', isDirty(find(uidFile.id)), true)
+
+  const uidDone = await openClean('uid-done.vcf', 'BEGIN:VCARD\nVERSION:3.0\nFN:Has Uid\nUID:abc\nEND:VCARD\n')
+  addMissingUids(uidDone.id)
+  check('addMissingUids on a file that needs none keeps it clean', isDirty(find(uidDone.id)), false)
+
+  const groupFile = await openClean('group-edit.vcf', vcard('Group Person'))
+  setGroupsForSelected(groupFile.id, [groupFile.contacts[0].id], 'add', ['Team'])
+  check('setGroupsForSelected makes the file dirty when it changes something', isDirty(find(groupFile.id)), true)
+
+  const groupNoop = await openClean('group-noop.vcf', vcard('Group Noop', 'CATEGORIES:Team\n'))
+  check(
+    'setGroupsForSelected reports no change for an unchanged group set',
+    setGroupsForSelected(groupNoop.id, [groupNoop.contacts[0].id], 'add', ['Team']),
+    0
+  )
+  check('a no-op group operation keeps the file clean', isDirty(find(groupNoop.id)), false)
+
+  const mergeFile = await openClean('merge.vcf', vcard('Merge One') + vcard('Merge Two'))
+  const [mergeOne, mergeTwo] = mergeFile.contacts
+  mergeContacts(mergeFile.id, mergeOne.id, { ...mergeOne, fn: 'Merged' }, [mergeTwo.id])
+  check('mergeContacts makes the file dirty', isDirty(find(mergeFile.id)), true)
+
+  const dupFile = await openClean('dup.vcf', vcard('Dup One') + vcard('Dup Two'))
+  const [dupOne, dupTwo] = dupFile.contacts
+  removeDuplicateCopies(dupFile.id, dupOne.id, [dupTwo.id])
+  check('removeDuplicateCopies makes the file dirty', isDirty(find(dupFile.id)), true)
+
+  const bulkFile = await openClean('bulk.vcf', vcard('Bulk One') + vcard('Bulk Two'))
+  const [bulkOne, bulkTwo] = bulkFile.contacts
+  mergeDuplicateGroups(bulkFile.id, [
+    { primaryId: bulkOne.id, mergedContact: { ...bulkOne, fn: 'Bulk Merged' }, removedIds: [bulkTwo.id] },
+  ])
+  check('mergeDuplicateGroups makes the file dirty', isDirty(find(bulkFile.id)), true)
+
+  // ---- tokens ----
+  const tokens = get(files).map((f) => f.revision)
+  check('revision tokens are unique across files', new Set(tokens).size, tokens.length)
+  check('every open file has a revision token', tokens.every((t) => Number.isInteger(t)), true)
+
+  // ---- close dialog ----
+  const cleanClose = await openClean('close-clean.vcf', vcard('Clean Close'))
+  pendingClose.set(null)
+  requestCloseFile(cleanClose.id)
+  check('a clean file closes without a dialog', get(files).some((f) => f.id === cleanClose.id), false)
+  check('no close dialog is pending for a clean file', get(pendingClose), null)
+
+  const dirtyClose = await openClean('close-dirty.vcf', vcard('Dirty Close'))
+  batchSetField(dirtyClose.id, [dirtyClose.contacts[0].id], 'org', 'X')
+  requestCloseFile(dirtyClose.id)
+  check('closing a dirty file asks first', get(pendingClose)?.fileId, dirtyClose.id)
+  check('the dirty file stays open while the dialog is up', get(files).some((f) => f.id === dirtyClose.id), true)
+  cancelClose()
+  check('cancelClose dismisses the dialog', get(pendingClose), null)
+  check('cancelClose keeps the file open', get(files).some((f) => f.id === dirtyClose.id), true)
+
+  requestCloseFile(dirtyClose.id)
+  confirmClose()
+  check('confirmClose closes the file', get(files).some((f) => f.id === dirtyClose.id), false)
+  check('confirmClose clears the pending dialog', get(pendingClose), null)
+
+  const exportClose = await openClean('close-export.vcf', vcard('Export Close'))
+  batchSetField(exportClose.id, [exportClose.contacts[0].id], 'org', 'Y')
+  requestCloseFile(exportClose.id)
+  exportOpenFile(find(exportClose.id))
+  confirmClose()
+  check('exporting from the dialog then closing removes the file', get(files).some((f) => f.id === exportClose.id), false)
+
+  // ---- beforeunload decision ----
+  check('beforeunload stays quiet when nothing is dirty', shouldWarnBeforeUnload(new Set()), false)
+  check('beforeunload warns when a file is dirty', shouldWarnBeforeUnload(new Set(['f-1'])), true)
+  check('beforeunload tolerates a missing set', shouldWarnBeforeUnload(null), false)
+  check(
+    'dirtyFiles drives the beforeunload decision',
+    shouldWarnBeforeUnload(get(dirtyFiles)),
+    get(dirtyFiles).size > 0
+  )
+
+  // ---- bad input ----
+  const empty = await openClean('empty.vcf', '')
+  check('an empty file loads clean', isDirty(empty), false)
+  check('an empty file has no contacts', empty.contacts.length, 0)
+
+  const hugeText = Array.from({ length: 5000 }, (_, i) => vcard(`Huge ${i}`)).join('')
+  const hugeStart = Date.now()
+  const huge = await openClean('huge.vcf', hugeText)
+  check('a 5000-contact file loads clean', isDirty(huge), false)
+  check('a 5000-contact file keeps all 5000 contacts', huge.contacts.length, 5000)
+  check('a 5000-contact file loads under 3 seconds', Date.now() - hugeStart < 3000, true)
+
+  const odd = await openClean('odd $(chars) [ü] \u0001 name.vcf', vcard('Odd'))
+  check('a file name with odd characters still loads clean', isDirty(odd), false)
+
+  const protoGroup = await openClean('proto-group.vcf', vcard('Proto Group', 'CATEGORIES:__proto__\n') + vcard('Proto Other'))
+  check('a group named __proto__ parses', getCategories(protoGroup.contacts[0]).includes('__proto__'), true)
+  setGroupsForSelected(protoGroup.id, [protoGroup.contacts[1].id], 'add', ['__proto__'])
+  check('adding a group named __proto__ makes the file dirty', isDirty(find(protoGroup.id)), true)
+
+  let protoParsed = null
+  try {
+    protoParsed = parseVCardFile(vcard('Proto Property', 'X-__proto__:value\n__proto__:value\n')).contacts[0]
+  } catch {
+    protoParsed = null
+  }
+  check('a property named __proto__ does not throw', protoParsed !== null, true)
+  check(
+    'an X-__proto__ property is kept as a custom field',
+    protoParsed?.custom.some((c) => c.key === 'X-__proto__'),
+    true
+  )
+  check(
+    'a non-X __proto__ property is kept as an unknown line',
+    protoParsed?.unknownLines.includes('__proto__:value'),
+    true
+  )
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

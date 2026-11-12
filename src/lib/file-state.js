@@ -23,12 +23,36 @@ export const layoutMode = writable('tabs')
 
 let nextFileId = 1
 
-export const files = writable([]) // [{ id, name, size, contacts, warnings, versionsSeen }]
+/** One counter for every revision token in the app — not "+1 per file". A
+ * token identifies exactly one state of one file, so v0.13.0 can restore an
+ * old token on undo without two states ever sharing a token. */
+let nextRevision = 1
+function newRevision() {
+  return nextRevision++
+}
+
+export const files = writable([]) // [{ id, name, size, contacts, warnings, versionsSeen, revision, savedRevision }]
 export const activeFileId = writable(null)
 
 export const activeFile = derived([files, activeFileId], ([$files, $activeFileId]) =>
   $files.find((f) => f.id === $activeFileId) ?? null
 )
+
+/** A file is dirty when an in-memory change was never exported. The original
+ * file on disk is never modified, so "saved" means "an export was started". */
+export function isDirty(file) {
+  return !file || file.revision !== file.savedRevision
+}
+
+/** Ids of every open file that would lose changes if the tab closed. */
+export const dirtyFiles = derived(files, ($files) =>
+  new Set($files.filter((f) => isDirty(f)).map((f) => f.id))
+)
+
+/** Pure decision for the beforeunload handler: only block when something is dirty. */
+export function shouldWarnBeforeUnload(dirtyIds) {
+  return !!dirtyIds && dirtyIds.size > 0
+}
 
 function readAsText(file) {
   return new Promise((resolve, reject) => {
@@ -46,6 +70,7 @@ export async function loadFiles(fileList) {
   for (const file of incoming) {
     const text = await readAsText(file)
     const { contacts, warnings, versionsSeen } = parseVCardFile(text)
+    const revision = newRevision()
     loaded.push({
       id: `f-${nextFileId++}`,
       name: file.name,
@@ -53,6 +78,8 @@ export async function loadFiles(fileList) {
       contacts,
       warnings,
       versionsSeen,
+      revision,
+      savedRevision: revision,
     })
   }
 
@@ -75,7 +102,17 @@ export function createNewFile() {
     n++
   }
 
-  const file = { id: `f-${nextFileId++}`, name, size: 0, contacts: [], warnings: [], versionsSeen: [] }
+  const revision = newRevision()
+  const file = {
+    id: `f-${nextFileId++}`,
+    name,
+    size: 0,
+    contacts: [],
+    warnings: [],
+    versionsSeen: [],
+    revision,
+    savedRevision: revision,
+  }
   files.update((current) => [...current, file])
   setActiveFile(file.id)
   return file.id
@@ -100,6 +137,39 @@ export function setActiveFile(id) {
   activeFileId.set(id)
 }
 
+/** The current in-memory state is now on its way to disk. The browser cannot
+ * confirm that a download finished, so this records "export was started". */
+export function markExported(fileId) {
+  files.update((current) =>
+    current.map((f) =>
+      f.id === fileId && f.savedRevision !== f.revision ? { ...f, savedRevision: f.revision } : f
+    )
+  )
+}
+
+/** Set when the user tries to close a dirty file and the "unsaved changes"
+ * dialog is showing. Null when there's nothing pending. */
+export const pendingClose = writable(null)
+
+/** Close a file, or ask first if it has unsaved changes. */
+export function requestCloseFile(fileId) {
+  const file = get(files).find((f) => f.id === fileId)
+  if (!file) return
+  if (isDirty(file)) pendingClose.set({ fileId: file.id, fileName: file.name })
+  else closeFile(fileId)
+}
+
+export function cancelClose() {
+  pendingClose.set(null)
+}
+
+/** Dismiss the dialog and close the file, exported or not. */
+export function confirmClose() {
+  const pending = get(pendingClose)
+  pendingClose.set(null)
+  if (pending) closeFile(pending.fileId)
+}
+
 /** Replace one contact in place after an inline edit. The caller (the
  * editor) supplies the whole updated contact object, so every field —
  * including ones the edit form didn't touch, like custom X- fields — comes
@@ -107,7 +177,13 @@ export function setActiveFile(id) {
 export function updateContact(fileId, contactId, updatedContact) {
   files.update((current) =>
     current.map((f) =>
-      f.id === fileId ? { ...f, contacts: f.contacts.map((c) => (c.id === contactId ? updatedContact : c)) } : f
+      f.id === fileId
+        ? {
+            ...f,
+            contacts: f.contacts.map((c) => (c.id === contactId ? updatedContact : c)),
+            revision: newRevision(),
+          }
+        : f
     )
   )
 }
@@ -126,14 +202,12 @@ export function addMissingUids(fileId) {
   files.update((current) =>
     current.map((f) => {
       if (f.id !== fileId) return f
-      return {
-        ...f,
-        contacts: f.contacts.map((c) => {
-          if (hasUid(c)) return c
-          fixed++
-          return { ...c, unknownLines: [...(c.unknownLines ?? []), `UID:${crypto.randomUUID()}`] }
-        }),
-      }
+      const contacts = f.contacts.map((c) => {
+        if (hasUid(c)) return c
+        fixed++
+        return { ...c, unknownLines: [...(c.unknownLines ?? []), `UID:${crypto.randomUUID()}`] }
+      })
+      return fixed > 0 ? { ...f, contacts, revision: newRevision() } : f
     })
   )
   return fixed
@@ -173,6 +247,10 @@ export function createFileFromContacts(name, contacts) {
     contacts: contacts.map(cloneContact),
     warnings: [],
     versionsSeen: [...new Set(contacts.map((c) => c.sourceVersion).filter((v) => v && v !== 'unknown'))],
+    revision: newRevision(),
+    // Never exported: this content only exists in memory (e.g. a Compare
+    // cleanup result), so it starts dirty.
+    savedRevision: null,
   }
   files.update((current) => [...current, file])
   setActiveFile(file.id)
@@ -194,7 +272,9 @@ export function batchCopyToFile(sourceFileId, contactIds, targetFileId) {
 
   const copies = toCopy.map(cloneContact)
   files.update((current) =>
-    current.map((f) => (f.id === targetFileId ? { ...f, contacts: [...f.contacts, ...copies] } : f))
+    current.map((f) =>
+      f.id === targetFileId ? { ...f, contacts: [...f.contacts, ...copies], revision: newRevision() } : f
+    )
   )
   return copies.map((c) => c.id)
 }
@@ -215,8 +295,9 @@ export function batchMoveToFile(sourceFileId, contactIds, targetFileId) {
 
   files.update((current) =>
     current.map((f) => {
-      if (f.id === sourceFileId) return { ...f, contacts: f.contacts.filter((c) => !movedIds.has(c.id)) }
-      if (f.id === targetFileId) return { ...f, contacts: [...f.contacts, ...toMove] }
+      if (f.id === sourceFileId)
+        return { ...f, contacts: f.contacts.filter((c) => !movedIds.has(c.id)), revision: newRevision() }
+      if (f.id === targetFileId) return { ...f, contacts: [...f.contacts, ...toMove], revision: newRevision() }
       return f
     })
   )
@@ -227,7 +308,11 @@ export function batchMoveToFile(sourceFileId, contactIds, targetFileId) {
 export function batchRemove(fileId, contactIds) {
   const idSet = new Set(contactIds)
   files.update((current) =>
-    current.map((f) => (f.id === fileId ? { ...f, contacts: f.contacts.filter((c) => !idSet.has(c.id)) } : f))
+    current.map((f) => {
+      if (f.id !== fileId) return f
+      const contacts = f.contacts.filter((c) => !idSet.has(c.id))
+      return contacts.length === f.contacts.length ? f : { ...f, contacts, revision: newRevision() }
+    })
   )
 }
 
@@ -236,12 +321,16 @@ export function batchRemove(fileId, contactIds) {
  * on each contact — including custom X- fields — is left exactly as-is. */
 export function batchSetField(fileId, contactIds, fieldKey, value) {
   const idSet = new Set(contactIds)
+  if (idSet.size === 0) return
   files.update((current) =>
-    current.map((f) =>
-      f.id === fileId
-        ? { ...f, contacts: f.contacts.map((c) => (idSet.has(c.id) ? { ...c, [fieldKey]: value, edited: true } : c)) }
-        : f
-    )
+    current.map((f) => {
+      if (f.id !== fileId || !f.contacts.some((c) => idSet.has(c.id))) return f
+      return {
+        ...f,
+        contacts: f.contacts.map((c) => (idSet.has(c.id) ? { ...c, [fieldKey]: value, edited: true } : c)),
+        revision: newRevision(),
+      }
+    })
   )
 }
 
@@ -259,17 +348,15 @@ export function setGroupsForSelected(fileId, contactIds, mode, names) {
   files.update((current) =>
     current.map((f) => {
       if (f.id !== fileId) return f
-      return {
-        ...f,
-        contacts: f.contacts.map((c) => {
-          if (!idSet.has(c.id)) return c
-          const before = getCategories(c)
-          const after = combineCategories(before, mode, names)
-          if (categoriesEqual(before, after)) return c
-          changed++
-          return { ...setCategories(c, after), edited: true }
-        }),
-      }
+      const contacts = f.contacts.map((c) => {
+        if (!idSet.has(c.id)) return c
+        const before = getCategories(c)
+        const after = combineCategories(before, mode, names)
+        if (categoriesEqual(before, after)) return c
+        changed++
+        return { ...setCategories(c, after), edited: true }
+      })
+      return changed > 0 ? { ...f, contacts, revision: newRevision() } : f
     })
   )
   return changed
@@ -328,7 +415,7 @@ export function mergeContacts(fileId, primaryId, mergedContact, removedIds) {
           contacts.push(contact)
         }
       }
-      return { ...f, contacts }
+      return { ...f, contacts, revision: newRevision() }
     })
   )
 
@@ -365,7 +452,7 @@ export function removeDuplicateCopies(fileId, keepId, removeIds) {
         }
         return true
       })
-      return { ...f, contacts }
+      return removed > 0 ? { ...f, contacts, revision: newRevision() } : f
     })
   )
 
@@ -429,7 +516,7 @@ export function mergeDuplicateGroups(fileId, merges) {
           contacts.push(contact)
         }
       }
-      return { ...f, contacts }
+      return plans.size > 0 ? { ...f, contacts, revision: newRevision() } : f
     })
   )
 

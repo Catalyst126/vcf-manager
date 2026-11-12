@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.11.0
+# Local vCard Manager — v0.12.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -38,18 +38,20 @@ src/
   lib/
     vcard-parser.js   # raw-line + cozy-vcard hybrid parser -> internal contact model
     vcard-writer.js    # internal contact model -> vCard 3.0 text (escaping, folding)
-    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, group ops, edits, missing-UID repair, file creation
+    file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, group ops, edits, missing-UID repair, file creation, revision tokens + dirty tracking, close-with-unsaved-changes flow
     contact-identity.js # shared "same contact" rules: UID/email/phone/name normalization and matching
     compare.js          # pure file-cleanup and contact-comparison logic
     duplicates.js       # pure duplicate grouping, conflict detection, and merge building for one file
     categories.js       # pure CATEGORIES group logic: add/remove/replace, dedupe, counts
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
+    export-file.js       # the one export path: serialize -> download -> mark the file saved
     id.js              # shared id generator
   components/
-    Toolbar.svelte      # open/new-file controls, file chips, layout toggle, settings gear
+    Toolbar.svelte      # open/new-file controls, file chips (with unsaved dot), layout toggle, settings gear
     Settings.svelte     # drag-action popover
     DropConfirm.svelte  # "ask each time" confirmation dialog (single or bulk)
+    CloseConfirm.svelte # "unsaved changes" dialog when closing a dirty file
     FilePanel.svelte    # per-file list + text/group filters; selection bar; export button; file-actions menu; group operations; SortableJS drop target/source
     ContactRow.svelte   # one contact row; checkbox, drag handle, group badges, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing

@@ -7,7 +7,8 @@
   import GroupEditModal from './GroupEditModal.svelte'
   import DuplicatesModal from './DuplicatesModal.svelte'
   import {
-    closeFile,
+    requestCloseFile,
+    isDirty,
     DRAG_GROUP,
     batchCopyToFile,
     batchMoveToFile,
@@ -25,8 +26,7 @@
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { findDuplicateGroups } from '../lib/duplicates.js'
   import { settings } from '../lib/settings.js'
-  import { serializeVCardFile } from '../lib/vcard-writer.js'
-  import { downloadTextFile } from '../lib/download.js'
+  import { exportOpenFile } from '../lib/export-file.js'
 
   export let file
   export let showHeader = false
@@ -47,8 +47,10 @@
   let duplicateGroupsCount = 0
 
   function exportFile() {
-    downloadTextFile(file.name, serializeVCardFile(file.contacts))
+    exportOpenFile(file)
   }
+
+  $: dirty = isDirty(file)
 
   $: missingUidCount = countMissingUid(file)
   $: fileGroups = collectGroupCounts(file.contacts)
@@ -216,7 +218,7 @@
   {#if showHeader}
     <div class="file-header">
       <span class="file-name" title={file.name}>{file.name}</span>
-      <button class="close" on:click={() => closeFile(file.id)} aria-label={`Close ${file.name}`}>×</button>
+      <button class="close" on:click={() => requestCloseFile(file.id)} aria-label={`Close ${file.name}`}>×</button>
     </div>
   {/if}
 
@@ -248,6 +250,9 @@
     <button class="export-btn" disabled={file.contacts.length === 0} on:click={exportFile}>
       Export (.vcf, 3.0)
     </button>
+    {#if dirty}
+      <span class="dirty-label">Unsaved changes</span>
+    {/if}
 
     <div class="menu-wrap" use:clickOutside>
       <button
@@ -465,6 +470,12 @@
   .export-btn:disabled {
     color: var(--text-faint);
     cursor: not-allowed;
+  }
+
+  .dirty-label {
+    flex-shrink: 0;
+    color: var(--warn);
+    font-size: 11.5px;
   }
 
   .menu-wrap {

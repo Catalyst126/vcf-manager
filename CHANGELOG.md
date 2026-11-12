@@ -1,5 +1,15 @@
 # Changelog
 
+## v0.12.0
+
+- Every open file now tracks a **revision token** and a `savedRevision`. Edits still live only in memory until you export, so the app can now tell you when closing the tab would lose work.
+- A file is **dirty** when its current revision differs from the revision that was last exported. Opened files and brand-new empty files start clean; a Compare cleanup result (or contacts added to a new file) starts dirty.
+- Dirty files show a dot on their toolbar chip (tooltip **Unsaved changes**) and an **Unsaved changes** label beside the panel's Export button.
+- Closing a dirty file asks first: **Export first** (starts the download, then closes it), **Close without saving**, or **Cancel**. A clean file closes immediately, as before.
+- While any file is dirty, leaving or reloading the page triggers the browser's standard "leave site?" confirmation. No file is auto-saved and no contact data is stored.
+- Export marks the file clean at the moment the download **starts** — the browser cannot confirm that it finished. Export of selected contacts (planned v0.14.0) will not change `savedRevision`.
+- Added `npm run verify` checks for the whole lifecycle (opened/created/exported/re-edited), for selection and layout changes, for unique tokens, and for bad input including empty files, 5000 contacts, odd file names, and `__proto__` group/property names.
+
 ## v0.11.0
 
 - The file-actions menu now has **Find duplicates (N groups)**, which opens a dialog that groups duplicate contacts inside that one file.

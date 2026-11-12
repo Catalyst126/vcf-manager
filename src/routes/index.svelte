@@ -1,12 +1,30 @@
 <script>
+  import { onMount, onDestroy } from 'svelte'
+  import { get } from 'svelte/store'
   import Toolbar from '../components/Toolbar.svelte'
   import FilePanel from '../components/FilePanel.svelte'
   import DropConfirm from '../components/DropConfirm.svelte'
-  import { files, activeFile, layoutMode } from '../lib/file-state.js'
+  import CloseConfirm from '../components/CloseConfirm.svelte'
+  import { files, activeFile, layoutMode, dirtyFiles, shouldWarnBeforeUnload } from '../lib/file-state.js'
+
+  function onBeforeUnload(event) {
+    if (!shouldWarnBeforeUnload(get(dirtyFiles))) return
+    event.preventDefault()
+    event.returnValue = ''
+  }
+
+  onMount(() => {
+    window.addEventListener('beforeunload', onBeforeUnload)
+  })
+
+  onDestroy(() => {
+    window.removeEventListener('beforeunload', onBeforeUnload)
+  })
 </script>
 
 <Toolbar />
 <DropConfirm />
+<CloseConfirm />
 
 <main>
   {#if $files.length === 0}

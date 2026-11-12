@@ -1,5 +1,5 @@
 <script>
-  import { files, activeFileId, layoutMode, loadFiles, closeFile, setActiveFile, createNewFile, MAX_RECOMMENDED_FILES } from '../lib/file-state.js'
+  import { files, activeFileId, layoutMode, loadFiles, requestCloseFile, setActiveFile, createNewFile, dirtyFiles, MAX_RECOMMENDED_FILES } from '../lib/file-state.js'
   import Settings from './Settings.svelte'
   import CompareModal from './CompareModal.svelte'
 
@@ -32,13 +32,16 @@
         title={f.name}
       >
         <span class="chip-name">{f.name}</span>
+        {#if $dirtyFiles.has(f.id)}
+          <span class="dirty-dot" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span>
+        {/if}
         <span class="chip-count">{f.contacts.length}</span>
         <span
           class="chip-close"
           role="button"
           tabindex="0"
-          on:click|stopPropagation={() => closeFile(f.id)}
-          on:keydown|stopPropagation={(e) => e.key === 'Enter' && closeFile(f.id)}
+          on:click|stopPropagation={() => requestCloseFile(f.id)}
+          on:keydown|stopPropagation={(e) => e.key === 'Enter' && requestCloseFile(f.id)}
           aria-label={`Close ${f.name}`}
         >
           ×
@@ -161,6 +164,14 @@
     background: var(--panel);
     border-radius: 10px;
     padding: 1px 6px;
+  }
+
+  .dirty-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--accent);
+    flex-shrink: 0;
   }
 
   .chip-close {

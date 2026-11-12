@@ -81,7 +81,8 @@ parser/writer:
 A "file" object (what lives in the `files` store) is:
 
 ```js
-{ id: 'f-...', name: 'contacts.vcf', size: 1234, contacts: [...], warnings: [...], versionsSeen: ['3.0'] }
+{ id: 'f-...', name: 'contacts.vcf', size: 1234, contacts: [...], warnings: [...], versionsSeen: ['3.0'],
+  revision: 42, savedRevision: 42 }  // see "Saved state" below
 ```
 
 New/empty files (from "New file") have the same shape with `contacts: []`.
@@ -96,7 +97,9 @@ src/
     file-state.js     The single source of truth: open files, active file,
                        layout mode, selection, and every mutation (copy,
                        move, batch ops, edit, create, close, cleaned-file
-                       creation). No DOM dependency — everything here is
+                       creation). Also owns the revision/savedRevision tokens,
+                       isDirty/dirtyFiles, and the close-with-unsaved-changes
+                       flow. No DOM dependency — everything here is
                        Node-testable.
     contact-identity.js  Pure "is this the same person?" rules: UID extraction,
                        email/phone/name normalization, matchContacts(),
@@ -116,11 +119,17 @@ src/
     settings.js       localStorage-backed settings (currently just dragAction).
     download.js       The one DOM-touching helper split out of file-state.js:
                        triggers a browser file-save via a throwaway <a download>.
+    export-file.js    exportOpenFile(): serialize + start the download +
+                       mark the file exported. Shared by the panel button and
+                       the close dialog so there is one export path.
     id.js             Shared id generator.
   components/
-    Toolbar.svelte      Open/New-file buttons, file chips, layout toggle, settings gear.
+    Toolbar.svelte      Open/New-file buttons, file chips (dirty dot), layout
+                        toggle, settings gear.
     Settings.svelte     Drag-action popover.
     DropConfirm.svelte  "Ask each time" confirmation modal (handles 1 or N contacts).
+    CloseConfirm.svelte "This file has unsaved changes" modal: export first,
+                        close without saving, or cancel.
     BatchEditModal.svelte  Set one field across every selected contact.
     GroupEditModal.svelte  Add/remove/replace groups across a selection, with
                          per-group counts and a replace-all confirmation.
@@ -143,8 +152,9 @@ src/
     ContactEditor.svelte  The inline edit form. Owns its own draft (a
                            structuredClone of the contact) until Save.
   routes/
-    index.svelte      Top-level layout: Toolbar + DropConfirm + either one
-                       FilePanel (tabs mode) or N side-by-side FilePanels.
+    index.svelte      Top-level layout: Toolbar + DropConfirm + CloseConfirm +
+                       either one FilePanel (tabs mode) or N side-by-side
+                       FilePanels; owns the beforeunload guard.
 scripts/
   verify-core-logic.mjs  Regression check for everything in src/lib. Run via
                           `npm run verify`. No DOM, no Svelte compiler needed
@@ -217,13 +227,48 @@ always go through one of these functions:
 `batchRemove` · `batchSetField` · `setGroupsForSelected` · `toggleSelect` ·
 `setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
 `mergeContacts` · `removeDuplicateCopies` · `mergeDuplicateGroups` ·
-`requestDrop` / `resolveDrop`
+`requestDrop` / `resolveDrop` · `markExported` ·
+`requestCloseFile` / `cancelClose` / `confirmClose`
 
 `createFileFromContacts(name, contacts)` is how the compare feature turns a
 kept-contact list into a real open file. It deep-clones every contact with a
 fresh `id`, picks a collision-free file name (`X (cleaned).vcf`, then
 `X (cleaned) 2.vcf`, ...), appends the file, and makes it active. The source
 file is never touched.
+
+## Saved state and unsaved changes
+
+Every file carries a `revision` and a `savedRevision`, both values from one
+module-level counter in `file-state.js` — not a per-file `+1`. A token
+therefore identifies exactly one state of one file and never repeats, which
+is what v0.13.0 needs to restore an old token on undo.
+
+`isDirty(file)` is `file.revision !== file.savedRevision`, and `dirtyFiles`
+is a derived store with the ids of the open files where that is true:
+
+- An opened file and a new empty file are born clean (`savedRevision` is set
+  to the revision they were created with).
+- `createFileFromContacts` (a Compare cleanup result) is born dirty
+  (`savedRevision: null`): that content was never exported.
+- Every mutation in this file — edit, copy, move, remove, batch field, group
+  change, UID repair, merge, duplicate deletion — bumps `revision` in the
+  same atomic `files.update` as the data change, and only when something
+  actually changed (a no-op group operation leaves the file clean). A future
+  rename must bump it too; no rename operation exists today.
+- Selection, filters, layout and settings never touch `revision`.
+- `exportOpenFile()` (in `export-file.js`) serializes, starts the download,
+  then calls `markExported(fileId)`, which sets `savedRevision = revision`.
+  The browser cannot confirm that a download finished, so **"saved" means
+  "the export was started"**, not "the file reached the disk".
+- Export of selected contacts (planned v0.14.0) must not change savedRevision.
+
+The UI shows a dot on a dirty file's toolbar chip (tooltip "Unsaved changes")
+and an "Unsaved changes" label beside its Export button. `requestCloseFile()`
+asks first for a dirty file through the `pendingClose` store and
+`CloseConfirm.svelte` (Export first / Close without saving / Cancel); a clean
+file closes immediately, as before. `routes/index.svelte` registers a
+`beforeunload` listener while any file is dirty and removes it on destroy, so
+leaving the page prompts only when there is something to lose.
 
 ## Contact matching (`contact-identity.js`)
 
@@ -446,6 +491,12 @@ mode.
   confirmations, and the "Not duplicates" hiding are reviewed but were not
   clicked through by an automated browser test. The same applies to the
   build-only CSP console check.
+- **The unsaved-changes warning is not browser-verified.** `isDirty`,
+  `dirtyFiles`, token uniqueness, "export makes it clean", the re-edit case,
+  and the whole request/cancel/confirm close flow are covered by
+  `npm run verify`. The chip dot, the "Unsaved changes" label, the modal's
+  three buttons, and the `beforeunload` prompt itself were reviewed and
+  compiled but not clicked through in a real browser.
 
 ## How to verify a change
 
@@ -468,7 +519,8 @@ drag-and-drop (copy only), v0.4.0 settings (copy/move/ask), v0.5.0 inline
 editing, v0.6.0 selection + batch ops, v0.7.0 new-file creation + the
 writer/export, v0.8.0 missing-UID detection + repair, v0.9.0 file cleanup
 comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison, v0.10.0
-group management via CATEGORIES, v0.11.0 duplicate finder + merge. There was
+group management via CATEGORIES, v0.11.0 duplicate finder + merge, v0.12.0
+unsaved-changes warning (revision tokens + close/leave guards). There was
 no dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.
