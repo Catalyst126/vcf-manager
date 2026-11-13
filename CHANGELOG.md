@@ -11,7 +11,7 @@
 - The dialog previews before → after (at most 100 rows) with the total, groups skipped values by reason with examples, and ends with **The result is not tested on any device.**
 - A converted field exports with its `TYPE`; its group prefix and `X-ABLabel` are written only when the original label is kept, so labels cannot cross-wire after a merge. Custom `X-` type tokens keep their case (`TYPE=X-Mother`). The default 3.0 output of the existing fixtures is still byte-identical.
 - Apply uses one atomic `files.update`: only changed contacts are replaced and marked edited, the original `raw` snapshot stays untouched, the file becomes dirty, and one undo step restores everything.
-- Added `examples/apple-export.vcf` with Mobile/Home/Work/Other/HomePage and custom labels, a label that cleans down to nothing, a `;`-containing label, a CJK label, a 1604 birthday, Anniversary dates (including an existing and a different one), and a `__proto__` group.
+- Added `examples/apple-export.vcf` with Mobile/Home/Work/Other/HomePage and custom labels, a label that cleans down to nothing, a label with quotes/colons/commas, a CJK label, a 1604 birthday, Anniversary dates (including an existing and a different one), and a `__proto__` group.
 - Added `npm run verify` checks for every mapping and skip reason, label cleanup and the 40-character cap, duplicate `TYPE`, both birthday forms, anniversary conflicts, keep/remove modes, idempotence, the no-equivalent list, the 100-row preview, 5000 contacts, a 1 MB label, bad input, `__proto__`, 3.0/4.0 round trips, store atomicity/undo, the fixture, and the unchanged 3.0 fixture hashes.
 
 ## v0.18.0

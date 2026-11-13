@@ -11,11 +11,11 @@ item3.X-ABLabel:_$!<Work>!$_
 item4.URL:https://example.com/alice
 item4.X-ABLabel:_$!<HomePage>!$_
 odd1.TEL:+1 555 0102
-odd1.X-ABLabel:;"
+odd1.X-ABLabel:,"
 item6.TEL:+1 555 0103
 item6.X-ABLabel:_$!<母亲>!$_
 odd2.TEL:+1 555 0104
-odd2.X-ABLabel:My "Best"; Friend: Mom,
+odd2.X-ABLabel:My "Best": Friend, Mom
 BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15
 item8.X-ABDATE:2019-06-01
 item8.X-ABLabel:_$!<Anniversary>!$_

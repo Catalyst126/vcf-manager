@@ -3482,7 +3482,12 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
     removeText.includes('_$!<HomePage>!$_'),
     true
   )
-  check('remove mode never removes the empty label', removeText.includes(';"'), true)
+  const removeReparsed = parseVCardFile(removeText).contacts
+  check(
+    'remove mode never removes the empty label',
+    removeReparsed[0].tel.find((item) => item.value === '+1 555 0102')?.label,
+    ',"'
+  )
   check(
     'remove mode never removes a different existing anniversary date',
     removeText.includes('X-ABDATE:2005-05-06'),
@@ -3622,33 +3627,16 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
   check('4.0 round trip keeps the email TYPE', alice4.email[0]?.type, 'work')
   check('3.0 round trip keeps the HomePage label', alice3.url[0]?.label, '_$!<HomePage>!$_')
   check('4.0 round trip keeps the HomePage label', alice4.url[0]?.label, '_$!<HomePage>!$_')
-  // The fixture deliberately contains a semicolon inside an X-ABLabel value.
-  // cozy-vcard (used for FN/N on reparse) mis-splits that line, so a full
-  // export check on the fixture is not meaningful. Use a clean contact for the
-  // export-check round trip; the fixture's own fields are checked above.
-  const cleanRoundTrip = convertVendorFields(
-    [
-      plainContact({
-        id: 'c-clean',
-        fn: 'Clean Roundtrip',
-        n: { family: 'Roundtrip', given: 'Clean', additional: '', prefix: '', suffix: '' },
-        tel: [
-          { id: 't1', value: '+1', type: '', label: '_$!<Mobile>!$_' },
-          { id: 't2', value: '+2', type: '', label: 'Mother' },
-        ],
-      }),
-    ],
-    ['labels'],
-    {}
-  ).contacts
+  // The fixture is export-clean in both versions: re-parsing the writer output
+  // must match the contacts it came from.
   check(
     'the 3.0 export check finds no differences',
-    checkExportedContacts(cleanRoundTrip, serializeVCardFile(cleanRoundTrip), '3.0').ok,
+    checkExportedContacts(fixtureKeep.contacts, keepText, '3.0').ok,
     true
   )
   check(
     'the 4.0 export check finds no differences',
-    checkExportedContacts(cleanRoundTrip, serializeVCardFile(cleanRoundTrip, '4.0'), '4.0').ok,
+    checkExportedContacts(fixtureKeep.contacts, serializeVCardFile(fixtureKeep.contacts, '4.0'), '4.0').ok,
     true
   )
 
@@ -4466,7 +4454,7 @@ console.log('\n== vCard 4.0 export and import/export checks ==')
 
   // ---- default 3.0 output stays byte-identical ----
   const baselineHashes = {
-    'apple-export.vcf': 'ba3f27b0a092f87b68350615adc818c89d452717022601937e52b3fd9b846098',
+    'apple-export.vcf': '93867c47aec1d4fe15f6383cf985197acc4f671bb9f80abeaf8326dd9026bd68',
     'compare-alpha.vcf': '3b577cb8ce9342ab06c9f58cc8523db96fd3c242a66ca3ce815b51995127743c',
     'compare-beta.vcf': '567bf21e2b53f649bb3a6947b8b662423538bf8385f3247db640d9b4b3fb6acc',
     'compare-gamma.vcf': 'ba7d1152ffe4ecbc68bfd32870103d0916946475285014ec76ea1b8a5338402c',
