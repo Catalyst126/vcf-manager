@@ -9,6 +9,8 @@
   import RemoveFieldsModal from './RemoveFieldsModal.svelte'
   import VendorCleanupModal from './VendorCleanupModal.svelte'
   import PhoneNormalizeModal from './PhoneNormalizeModal.svelte'
+  import FileCheckModal from './FileCheckModal.svelte'
+  import ExportCheckModal from './ExportCheckModal.svelte'
   import {
     requestCloseFile,
     isDirty,
@@ -33,8 +35,10 @@
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { findDuplicateGroups } from '../lib/duplicates.js'
   import { settings } from '../lib/settings.js'
-  import { exportOpenFile, exportSelectedContacts } from '../lib/export-file.js'
+  import { exportOpenFile, exportSelectedContacts, downloadExportPlan } from '../lib/export-file.js'
   import { buildSelectedExport } from '../lib/export-selected.js'
+  import { checkVcardText, checkBannerText } from '../lib/vcard-check.js'
+  import { serializeVCardFile } from '../lib/vcard-writer.js'
 
   export let file
   export let showHeader = false
@@ -57,16 +61,45 @@
   let vendorFieldsOpen = false
   let phoneNormalizeOpen = false
   let phoneMessage = ''
+  let checkOpen = false
+  let checkData = null
+  let exportMenuOpen = false
+  let selectedExportMenuOpen = false
+  let exportCheckPlan = null
 
-  function exportFile() {
-    exportOpenFile(file)
+  function exportFile(version = '3.0') {
+    exportMenuOpen = false
+    exportOpenFile(file, version, {
+      onDifferences: (plan) => {
+        exportCheckPlan = plan
+      },
+    })
   }
 
-  function exportSelected() {
-    exportSelectedContacts(file, sel)
+  function exportSelected(version = '3.0') {
+    selectedExportMenuOpen = false
+    exportSelectedContacts(file, sel, version, {
+      onDifferences: (plan) => {
+        exportCheckPlan = plan
+      },
+    })
+  }
+
+  function downloadCheckedExport() {
+    const plan = exportCheckPlan
+    exportCheckPlan = null
+    if (plan) downloadExportPlan(plan)
+  }
+
+  function openFileCheck() {
+    uidMenuOpen = false
+    checkData = file.check ?? checkVcardText(serializeVCardFile(file.contacts))
+    checkOpen = true
   }
 
   $: dirty = isDirty(file)
+  $: checkErrors = file.check?.totals?.error ?? 0
+  $: checkBanner = checkBannerText(checkErrors)
 
   $: missingUidCount = countMissingUid(file)
   $: fileGroups = collectGroupCounts(file.contacts)
@@ -85,6 +118,11 @@
     vendorFieldsOpen = false
     phoneNormalizeOpen = false
     phoneMessage = ''
+    checkOpen = false
+    checkData = null
+    exportMenuOpen = false
+    selectedExportMenuOpen = false
+    exportCheckPlan = null
   }
   $: if (
     groupFilter &&
@@ -97,6 +135,22 @@
   function clickOutside(node) {
     function onDocMouseDown(e) {
       if (uidMenuOpen && !node.contains(e.target)) uidMenuOpen = false
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return { destroy: () => document.removeEventListener('mousedown', onDocMouseDown) }
+  }
+
+  function clickOutsideExport(node) {
+    function onDocMouseDown(e) {
+      if (exportMenuOpen && !node.contains(e.target)) exportMenuOpen = false
+    }
+    document.addEventListener('mousedown', onDocMouseDown)
+    return { destroy: () => document.removeEventListener('mousedown', onDocMouseDown) }
+  }
+
+  function clickOutsideSelectedExport(node) {
+    function onDocMouseDown(e) {
+      if (selectedExportMenuOpen && !node.contains(e.target)) selectedExportMenuOpen = false
     }
     document.addEventListener('mousedown', onDocMouseDown)
     return { destroy: () => document.removeEventListener('mousedown', onDocMouseDown) }
@@ -296,6 +350,12 @@
     </div>
   {/if}
 
+  {#if checkBanner}
+    <div class="warnings">
+      <div class="warning">⚠ {checkBanner}</div>
+    </div>
+  {/if}
+
   <div class="panel-head">
     <input class="select-all" type="checkbox" checked={allVisibleSelected} on:change={toggleSelectAllVisible} aria-label="Select all visible contacts" />
     <input class="search" type="search" placeholder="Filter contacts…" bind:value={query} />
@@ -307,9 +367,28 @@
       <option value="__none__">No group</option>
     </select>
     <span class="count">{visible.length} / {file.contacts.length} contacts</span>
-    <button class="export-btn" disabled={file.contacts.length === 0} on:click={exportFile}>
-      Export (.vcf, 3.0)
-    </button>
+    <div class="menu-wrap" use:clickOutsideExport>
+      <button class="export-btn" disabled={file.contacts.length === 0} on:click={() => exportFile('3.0')}>
+        Export (.vcf, 3.0)
+      </button>
+      <button
+        class="export-caret"
+        disabled={file.contacts.length === 0}
+        on:click={() => (exportMenuOpen = !exportMenuOpen)}
+        aria-label="Export options"
+        aria-haspopup="menu"
+        aria-expanded={exportMenuOpen}
+      >
+        ▾
+      </button>
+      {#if exportMenuOpen}
+        <div class="menu" role="menu">
+          <button class="menu-item" role="menuitem" on:click={() => exportFile('4.0')}>
+            Export as vCard 4.0
+          </button>
+        </div>
+      {/if}
+    </div>
     {#if dirty}
       <span class="dirty-label">Unsaved changes</span>
     {/if}
@@ -320,7 +399,7 @@
         class="menu-btn"
         class:active={uidMenuOpen}
         on:click={toggleActionsMenu}
-        disabled={file.contacts.length === 0}
+        disabled={file.contacts.length === 0 && !file.check}
         aria-label="File actions"
         aria-haspopup="menu"
         aria-expanded={uidMenuOpen}
@@ -330,6 +409,9 @@
 
       {#if uidMenuOpen}
         <div class="menu" role="menu">
+          <button class="menu-item" role="menuitem" on:click={openFileCheck}>
+            Check file…
+          </button>
           <button class="menu-item" role="menuitem" on:click={openDuplicates}>
             Find duplicates ({duplicateGroupsCount} groups)
           </button>
@@ -383,14 +465,33 @@
 
       <button class="batch-btn" on:click={() => (batchEditOpen = true)}>Edit field…</button>
       <button class="batch-btn" on:click={() => (groupEditOpen = true)}>Groups…</button>
-      <button
-        class="batch-btn"
-        title="Includes selected contacts hidden by the filter."
-        disabled={!selectedExport.canExport}
-        on:click={exportSelected}
-      >
-        Export selected ({selectedExport.count})
-      </button>
+      <div class="menu-wrap" use:clickOutsideSelectedExport>
+        <button
+          class="batch-btn"
+          title="Includes selected contacts hidden by the filter."
+          disabled={!selectedExport.canExport}
+          on:click={() => exportSelected('3.0')}
+        >
+          Export selected ({selectedExport.count})
+        </button>
+        <button
+          class="batch-btn export-caret"
+          disabled={!selectedExport.canExport}
+          on:click={() => (selectedExportMenuOpen = !selectedExportMenuOpen)}
+          aria-label="Selected export options"
+          aria-haspopup="menu"
+          aria-expanded={selectedExportMenuOpen}
+        >
+          ▾
+        </button>
+        {#if selectedExportMenuOpen}
+          <div class="menu" role="menu">
+            <button class="menu-item" role="menuitem" on:click={() => exportSelected('4.0')}>
+              Export as vCard 4.0
+            </button>
+          </div>
+        {/if}
+      </div>
       <button class="batch-btn ghost" on:click={() => clearSelection(file.id)}>Clear</button>
     </div>
   {/if}
@@ -448,6 +549,18 @@
       selectedContacts={selectedFileContacts}
       onApply={applyPhoneNormalize}
       onCancel={() => (phoneNormalizeOpen = false)}
+    />
+  {/if}
+
+  {#if checkOpen}
+    <FileCheckModal check={checkData} fileName={file.name} onClose={() => (checkOpen = false)} />
+  {/if}
+
+  {#if exportCheckPlan}
+    <ExportCheckModal
+      differences={exportCheckPlan.check?.differences ?? []}
+      onDownload={downloadCheckedExport}
+      onCancel={() => (exportCheckPlan = null)}
     />
   {/if}
 
@@ -566,7 +679,7 @@
     background: var(--panel-alt);
     border: 1px solid var(--border);
     color: var(--text);
-    border-radius: var(--radius);
+    border-radius: var(--radius) 0 0 var(--radius);
     padding: 6px 10px;
     font-size: 12.5px;
   }
@@ -580,6 +693,27 @@
     cursor: not-allowed;
   }
 
+  .export-caret {
+    flex-shrink: 0;
+    background: var(--panel-alt);
+    border: 1px solid var(--border);
+    border-left: none;
+    color: var(--text);
+    border-radius: 0 var(--radius) var(--radius) 0;
+    padding: 6px 8px;
+    font-size: 11px;
+    line-height: 1.2;
+  }
+
+  .export-caret:hover:not(:disabled) {
+    border-color: var(--accent);
+  }
+
+  .export-caret:disabled {
+    color: var(--text-faint);
+    cursor: not-allowed;
+  }
+
   .dirty-label {
     flex-shrink: 0;
     color: var(--warn);
@@ -589,6 +723,8 @@
   .menu-wrap {
     position: relative;
     flex-shrink: 0;
+    display: flex;
+    align-items: center;
   }
 
   .menu-btn {
@@ -696,6 +832,14 @@
   .batch-btn.ghost {
     background: none;
     color: var(--text-muted);
+  }
+
+  .batch-btn.export-caret {
+    padding: 5px 8px;
+    font-size: 11px;
+    line-height: 1.2;
+    border-left: none;
+    border-radius: 0 var(--radius) var(--radius) 0;
   }
 
   .add-to {

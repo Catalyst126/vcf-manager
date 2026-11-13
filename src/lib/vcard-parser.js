@@ -45,6 +45,11 @@ function parseParams(paramsRaw) {
     const val = part.slice(eq + 1)
     if (key === 'TYPE') {
       types.push(...val.split(',').map((v) => v.toLowerCase()))
+    } else if (key === 'PREF') {
+      // vCard 4.0 writes preference as a separate PREF=1 parameter while 3.0
+      // uses TYPE=PREF. Normalizing it into the type list keeps it across a
+      // version round trip; PREF=0 means "no preference" and is ignored.
+      if (val.trim() && val.trim() !== '0') types.push('pref')
     } else if (key === 'ENCODING') {
       out.encoding = val.toLowerCase()
     } else if (key === 'CHARSET') {

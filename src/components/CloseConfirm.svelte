@@ -1,6 +1,9 @@
 <script>
   import { files, pendingClose, cancelClose, confirmClose } from '../lib/file-state.js'
-  import { exportOpenFile } from '../lib/export-file.js'
+  import { exportOpenFile, downloadExportPlan } from '../lib/export-file.js'
+  import ExportCheckModal from './ExportCheckModal.svelte'
+
+  let pendingPlan = null
 
   function onKeydown(e) {
     if (e.key === 'Escape') cancelClose()
@@ -9,7 +12,20 @@
   function exportFirst() {
     const file = $files.find((f) => f.id === $pendingClose.fileId)
     if (!file) return cancelClose()
-    if (exportOpenFile(file)) confirmClose()
+    pendingPlan = null
+    const started = exportOpenFile(file, '3.0', {
+      onDifferences: (plan) => {
+        pendingPlan = plan
+      },
+    })
+    if (started) confirmClose()
+  }
+
+  function downloadAnyway() {
+    const plan = pendingPlan
+    pendingPlan = null
+    if (plan) downloadExportPlan(plan)
+    confirmClose()
   }
 </script>
 
@@ -26,6 +42,14 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if pendingPlan}
+  <ExportCheckModal
+    differences={pendingPlan.check?.differences ?? []}
+    onDownload={downloadAnyway}
+    onCancel={() => (pendingPlan = null)}
+  />
 {/if}
 
 <style>

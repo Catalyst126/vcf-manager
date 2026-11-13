@@ -1,0 +1,30 @@
+BEGIN:VCARD
+VERSION:4.0
+FN:李雷 😀 Example
+N:Example;李雷 😀;;;
+UID:urn:uuid:4f6622d0-6d9a-4a16-9f6a-0d2f1f2a3b4c
+KIND:individual
+TEL;VALUE=uri:tel:+1-555-0100
+TEL;TYPE="voice,cell";PREF=1:+1 555 0101
+EMAIL;TYPE=work;PREF=1:li.lei@example.com
+PHOTO:data:image/jpeg;base64,/9j/4AAQSkZJRgABAQEAYABgAAD/2wBDAAgGBgcGBQgHBwcJCQgKDBQNDAsLDBkSEw8UHRofHh0aHBwgJC4nICIsIxwcKDcpLDAxNDQ0Hyc5PTgyPC4zNDL/2wBDAQkJCQwLDBgNDRgyIRwhMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjIyMjL/wAARCAABAAEDASIAAhEBAxEB/8QAHwAAAQUBAQEBAQEAAAAAAAAAAAECAwQFBgcICQoL/8QAtRAAAgEDAwIEAwUFBAQAAAF9AQIDAAQRBRIhMUEGE1FhByJxFDKBkaEII0KxwRVS0fAkM2JyggkKFhcYGRolJicoKSo0NTY3ODk6Q0RFRkdISUpTVFVWV1hZWmNkZWZnaGlqc3R1dnd4eXqDhIWGh4iJipKTlJWWl5iZmqKjpKWmp6ipqrKztLW2t7i5usLDxMXGx8jJytLT1NXW19jZ2uHi4+Tl5ufo6erx8vP09fb3+Pn6/8QAHwEAAwEBAQEBAQEBAQAAAAAAAAECAwQFBgcICQoL/8QAtREAAgECBAQDBAcFBAQAAQJ3AAECAxEEBSExBhJBUQdhcRMiMoEIFEKRobHBCSMzUvAVYnLRChYkNOEl8RcYGRomJygpKjU2Nzg5OkNERUZHSElKU1RVVldYWVpjZGVmZ2hpanN0dXZ3eHl6goOEhYaHiImKkpOUlZaXmJmaoqOkpaanqKmqsrO0tba3uLm6wsPExcbHyMnK0tPU1dbX2Nna4uPk5ebn6Onq8vP09fb3+Pn6/9oADAMBAAIRAxEAPwCpRRRXzB+gn//Z
+NOTE:Long line with accents éàü, CJK 漢字かな, and emoji 😀🎉 repeated: ééééé 漢漢漢漢漢 😀😀😀😀😀 0123456789012345678901234567890123456789
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+FN:Team 团队 🧑‍🤝‍🧑
+N:Team;团队;;;
+UID:urn:uuid:group-5c1f6f4e-2f7a-4b92-8c4a-1234567890ab
+KIND:group
+MEMBER:urn:uuid:4f6622d0-6d9a-4a16-9f6a-0d2f1f2a3b4c
+MEMBER:mailto:team@example.com
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+FN:José Álvarez
+N:Álvarez;José;;;
+UID:urn:uuid:7a8b9c0d-1e2f-4a5b-8c6d-7e8f9a0b1c2d
+ANNIVERSARY:2010-05-20
+GENDER:M
+NOTE:This line is deliberately longer than seventy-five octets so the writer must fold it without splitting é, 漢, or 😀 characters. ééééé 漢漢漢漢漢 😀😀😀😀😀
+END:VCARD

@@ -1,5 +1,20 @@
 # Changelog
 
+## v0.18.0
+
+- The panel's **Export (.vcf, 3.0)** button now has a **▾** menu with **Export as vCard 4.0**. The default button still writes 3.0, and the batch bar's **Export selected (N)** has the same 4.0 choice.
+- The default 3.0 export and its output bytes are unchanged for ASCII files; the existing fixtures are pinned by SHA-256 in `npm run verify` to prove it.
+- 4.0 export writes `VERSION:4.0` directly after `BEGIN:VCARD`, turns `TYPE=PREF` into `PREF=1`, drops `INTERNET` from email types, adds `VALUE=uri` to `tel:` phone values, writes embedded photos as `PHOTO:data:image/…;base64,…`, and removes `QUOTED-PRINTABLE`/`CHARSET`.
+- Exporting a 4.0 data-URI photo back to 3.0 writes `PHOTO;ENCODING=b;TYPE=…:`. `LABEL`, `MAILER`, `CLASS`, `NAME`, `PROFILE`, `AGENT`, and every other property the app does not model pass through unchanged — nothing is silently dropped.
+- Long lines are now folded by UTF-8 octets (75 bytes per physical line, including the continuation space) instead of characters, so accents, CJK text, and emoji never split into damaged characters.
+- The file-actions menu has **Check file…**. It reports card and version counts, plus every problem with its line number: missing or unknown `VERSION`, missing `FN`, missing `N` in 3.0, a late `VERSION`, a line without a colon, stray or nested `BEGIN:VCARD`/`END:VCARD`, 4.0 `QUOTED-PRINTABLE`/`CHARSET`, duplicate UIDs, replacement characters from decoding, and `KIND:group`.
+- Imports decode UTF-8 by default and honour a UTF-8, UTF-16LE, or UTF-16BE byte-order mark; damaged bytes are counted and reported instead of hidden. If the file has errors, the panel shows **N problems found. Open 'Check file' for details.**
+- Every export is re-parsed and compared with the contacts it came from before the download starts. If anything differs, **Export check found N difference(s)** pauses the download, lists up to 50 field-by-field differences, and asks **Download anyway** or **Cancel**. The same pause applies to full exports, selected exports, and **Export first** in the unsaved-changes dialog.
+- A full export still marks the file saved only when the download actually starts; a selected export never marks it saved, and a paused export leaves the file dirty.
+- `Check file` and the export check are read-only: they never change a contact, never add an undo step, and never touch the selection.
+- Added `examples/vcard4.vcf` (PREF, `tel:` URIs, data-URI photo, KIND/MEMBER, ANNIVERSARY, GENDER, CJK and emoji) and `examples/broken.vcf` (one card for each import problem).
+- Added `npm run verify` checks for BOM decoding, replacement characters, empty/random/1 MB/5 MB input, every `broken.vcf` code and line, version/PREF/INTERNET/VALUE=uri rules, octet folding, all four 3.0↔4.0 round trips, the export check (damaged field, missing card, pause/download/mark-saved), the dialog caps, store and undo integration, and the unchanged 3.0 fixture hashes.
+
 ## v0.17.0
 
 - The file-actions menu has **Normalize phone numbers…**. Choose selected contacts or the whole file, then tick **Remove spaces, dashes and brackets** and/or **Write numbers with the country code (+…)**.

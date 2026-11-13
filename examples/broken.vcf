@@ -1,0 +1,69 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:No N Field
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+N:Missing;Fn;;;
+END:VCARD
+BEGIN:VCARD
+FN:No Version
+N:No;Version;;;
+END:VCARD
+BEGIN:VCARD
+VERSION:5.0
+FN:Unknown Version
+N:Unknown;Version;;;
+END:VCARD
+BEGIN:VCARD
+FN:Version Too Late
+N:Too;Late;;;
+VERSION:3.0
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:No Colon Line
+N:No;Colon;;;
+this line has no colon
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+FN:Bad Four
+N:Bad;Four;;;
+NOTE;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:bad=20card
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Replacement � Name
+N:Replacement;Name;;;
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Duplicate One
+N:Duplicate;One;;;
+UID:dup-uid
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Duplicate Two
+N:Duplicate;Two;;;
+UID:dup-uid
+END:VCARD
+BEGIN:VCARD
+VERSION:4.0
+KIND:group
+FN:Broken Group
+N:Broken;Group;;;
+UID:group-uid
+MEMBER:urn:uuid:member-uid
+END:VCARD
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Outer Never Ends
+N:Outer;Never;;;
+BEGIN:VCARD
+VERSION:3.0
+FN:Nested Card
+N:Nested;Card;;;
+END:VCARD

@@ -10,6 +10,7 @@
 // written to be Node-testable on purpose — can run outside a browser.
 
 import { readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { get } from 'svelte/store'
 
 // The download tests below stub global.URL, so keep the real constructor for
@@ -26,16 +27,24 @@ function check(label, actual, expected = true) {
 
 // ---- stubs ----
 class FakeFile {
-  constructor(name, text) {
+  constructor(name, text, bytes = null) {
     this.name = name
-    this.size = text.length
+    this.size = bytes ? bytes.byteLength : text.length
     this._text = text
+    this._bytes = bytes
   }
 }
 global.FileReader = class {
   readAsText(file) {
     setTimeout(() => {
       this.result = file._text
+      this.onload?.()
+    }, 0)
+  }
+  readAsArrayBuffer(file) {
+    setTimeout(() => {
+      const bytes = file._bytes ?? new TextEncoder().encode(String(file._text ?? ''))
+      this.result = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
       this.onload?.()
     }, 0)
   }
@@ -100,6 +109,18 @@ const { parseVCardFile, getPropertyName, parsePropertyLine, stripPropertyGroup }
 )
 const { serializeVCardFile } = await import('../src/lib/vcard-writer.js')
 const {
+  checkVcardText,
+  decodeVcardBytes,
+  summarizeCheck,
+  checkBannerText,
+  MAX_VISIBLE_ISSUES,
+} = await import('../src/lib/vcard-check.js')
+const {
+  checkExportedContacts,
+  summarizeExportDifferences,
+  MAX_VISIBLE_EXPORT_DIFFERENCES,
+} = await import('../src/lib/export-check.js')
+const {
   files,
   loadFiles,
   createNewFile,
@@ -141,7 +162,7 @@ const {
   MUTATING_OPERATIONS,
 } = await import('../src/lib/file-state.js')
 const history = await import('../src/lib/history.js')
-const { exportOpenFile } = await import('../src/lib/export-file.js')
+const { exportOpenFile, exportSelectedContacts, buildFileExportPlan, buildSelectedExportPlan, downloadExportPlan } = await import('../src/lib/export-file.js')
 const { settings, updateSetting } = await import('../src/lib/settings.js')
 const { matchContacts, normalizeText, normalizePhone, normalizeEmail, getUid } = await import(
   '../src/lib/contact-identity.js'
@@ -3514,6 +3535,405 @@ console.log('\n== phone normalization: fixture ==')
     '+60123456789'
   )
   check('the fixture does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+}
+
+console.log('\n== vCard 4.0 export and import/export checks ==')
+{
+  const vcard4Text = readFileSync(new NodeURL('../examples/vcard4.vcf', import.meta.url), 'utf8')
+  const brokenText = readFileSync(new NodeURL('../examples/broken.vcf', import.meta.url), 'utf8')
+
+  // ---- byte decoding: BOMs only, no guessing ----
+  function utf16Bytes(text, littleEndian) {
+    const out = []
+    for (let i = 0; i < text.length; i++) {
+      const code = text.charCodeAt(i)
+      if (littleEndian) out.push(code & 0xff, code >> 8)
+      else out.push(code >> 8, code & 0xff)
+    }
+    return new Uint8Array(out)
+  }
+
+  const bomPlain = vcard('BOM Person 😀')
+  const bomUtf8Body = new TextEncoder().encode(bomPlain)
+  const bomUtf8 = new Uint8Array(bomUtf8Body.length + 3)
+  bomUtf8.set([0xef, 0xbb, 0xbf])
+  bomUtf8.set(bomUtf8Body, 3)
+  const decodedUtf8 = decodeVcardBytes(bomUtf8)
+  check('UTF-8 BOM decodes as UTF-8', decodedUtf8.encoding, 'utf-8')
+  check('UTF-8 BOM is removed from the text', decodedUtf8.text, bomPlain)
+  check('UTF-8 BOM text has no replacement characters', decodedUtf8.replacementCount, 0)
+
+  const leBody = utf16Bytes(bomPlain, true)
+  const bomLe = new Uint8Array(leBody.length + 2)
+  bomLe.set([0xff, 0xfe])
+  bomLe.set(leBody, 2)
+  const decodedLe = decodeVcardBytes(bomLe)
+  check('UTF-16LE BOM decodes as UTF-16LE', decodedLe.encoding, 'utf-16le')
+  check('UTF-16LE BOM text round trips', decodedLe.text, bomPlain)
+
+  const beBody = utf16Bytes(bomPlain, false)
+  const bomBe = new Uint8Array(beBody.length + 2)
+  bomBe.set([0xfe, 0xff])
+  bomBe.set(beBody, 2)
+  const decodedBe = decodeVcardBytes(bomBe)
+  check('UTF-16BE BOM decodes as UTF-16BE', decodedBe.encoding, 'utf-16be')
+  check('UTF-16BE BOM text round trips', decodedBe.text, bomPlain)
+
+  check('bytes without a BOM decode as UTF-8', decodeVcardBytes(bomUtf8Body).text, bomPlain)
+  const brokenBytes = decodeVcardBytes(new Uint8Array([0x41, 0x80, 0x42]))
+  check('invalid UTF-8 bytes produce a replacement character', brokenBytes.text.includes('\uFFFD'), true)
+  check('replacement characters are counted', brokenBytes.replacementCount, 1)
+  check('empty bytes decode to empty text', decodeVcardBytes(new Uint8Array()).text, '')
+
+  // ---- the broken fixture: every code and its line ----
+  const brokenCheck = checkVcardText(brokenText)
+  check('broken.vcf counts every BEGIN:VCARD', brokenCheck.cards, 13)
+  check('broken.vcf counts vCard 3.0 cards', brokenCheck.versions['3.0'], 9)
+  check('broken.vcf counts vCard 4.0 cards', brokenCheck.versions['4.0'], 2)
+  check('broken.vcf counts unknown-version cards', brokenCheck.versions.unknown, 2)
+  check('broken.vcf finds one KIND:group card', brokenCheck.kindGroups, 1)
+
+  const expectedBrokenIssues = [
+    ['missing-n', 1],
+    ['missing-fn', 5],
+    ['missing-version', 9],
+    ['unknown-version', 14],
+    ['version-not-after-begin', 21],
+    ['line-without-colon', 27],
+    ['quoted-printable-in-4.0', 33],
+    ['charset-in-4.0', 33],
+    ['replacement-character', 37],
+    ['duplicate-uid', 50],
+    ['end-without-begin', 60],
+    ['begin-without-end', 61],
+    ['nested-begin', 65],
+    ['kind-group', 0],
+  ]
+  for (const [code, line] of expectedBrokenIssues) {
+    check(
+      `broken.vcf reports ${code} on line ${line}`,
+      brokenCheck.issues.some((issue) => issue.code === code && issue.line === line),
+      true
+    )
+  }
+  check('broken.vcf has no unreported error except the expected ones', brokenCheck.totals.error, 8)
+  check(
+    'the import banner uses the exact required wording',
+    checkBannerText(brokenCheck.totals.error),
+    '8 problems found. Open \'Check file\' for details.'
+  )
+  check('no banner when there are no errors', checkBannerText(0), '')
+
+  // ---- empty, random, huge, odd and __proto__ input ----
+  const emptyCheck = checkVcardText('')
+  check('empty input reports empty-file', emptyCheck.issues.some((issue) => issue.code === 'empty-file'), true)
+  check('empty input is an error', emptyCheck.totals.error, 1)
+
+  const randomBytes = new Uint8Array(4096)
+  let seed = 123456789
+  for (let i = 0; i < randomBytes.length; i++) {
+    seed = (seed * 1664525 + 1013904223) >>> 0
+    randomBytes[i] = seed & 0xff
+  }
+  let randomThrew = false
+  try {
+    checkVcardText(decodeVcardBytes(randomBytes).text)
+  } catch {
+    randomThrew = true
+  }
+  check('the checker does not throw on random bytes', randomThrew, false)
+
+  const oneMbLine = `BEGIN:VCARD\nVERSION:3.0\nFN:Long Line\nN:Long;Line;;;\nNOTE:${'x'.repeat(1024 * 1024)}\nEND:VCARD\n`
+  let oneMbThrew = false
+  try {
+    checkVcardText(oneMbLine)
+  } catch {
+    oneMbThrew = true
+  }
+  check('the checker handles a 1 MB line', oneMbThrew, false)
+
+  const fiveMbLine = `BEGIN:VCARD\nVERSION:3.0\nFN:${'A'.repeat(5 * 1024 * 1024)}\nN:Big;Line;;;\nEND:VCARD\n`
+  let fiveMbThrew = false
+  let fiveMbCheck = null
+  try {
+    fiveMbCheck = checkVcardText(fiveMbLine)
+  } catch {
+    fiveMbThrew = true
+  }
+  check('the checker handles a 5 MB single line', fiveMbThrew, false)
+  check('the 5 MB card is still counted', fiveMbCheck?.cards, 1)
+
+  const protoCheck = checkVcardText(
+    'BEGIN:VCARD\nVERSION:4.0\nFN:__proto__\nN:__proto__;;;;\nUID:__proto__\nKIND:group\nEND:VCARD\n' +
+      'BEGIN:VCARD\nVERSION:4.0\nFN:__proto__ two\nN:__proto__;Two;;;\nUID:__proto__\nEND:VCARD\n'
+  )
+  check('a __proto__ UID is reported as a duplicate', protoCheck.issues.some((issue) => issue.code === 'duplicate-uid'), true)
+  check('a __proto__ version key is not inherited', protoCheck.versions['__proto__'] === undefined, true)
+  check('the checker does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+
+  // ---- pure presentation helpers ----
+  const fakeIssues = Array.from({ length: 150 }, (_, index) => ({
+    severity: 'warning',
+    code: 'fake',
+    line: index + 1,
+    card: 1,
+    message: `issue ${index}`,
+  }))
+  const fakeSummary = summarizeCheck({
+    cards: 3,
+    versions: { '3.0': 2, '4.0': 1 },
+    issues: fakeIssues,
+    totals: { error: 2, warning: 1, information: 0 },
+    issueCount: 150,
+  })
+  check('the check dialog shows at most 100 issues', fakeSummary.issues.length, MAX_VISIBLE_ISSUES)
+  check('the check dialog states how many issues are hidden', fakeSummary.hiddenIssues, 50)
+  check('the check summary sorts versions', fakeSummary.versions.map((entry) => entry.version).join(','), '3.0,4.0')
+  check('summarizeCheck tolerates a missing check', summarizeCheck(null).totalIssues, 0)
+
+  // ---- default 3.0 output stays byte-identical ----
+  const baselineHashes = {
+    'compare-alpha.vcf': '3b577cb8ce9342ab06c9f58cc8523db96fd3c242a66ca3ce815b51995127743c',
+    'compare-beta.vcf': '567bf21e2b53f649bb3a6947b8b662423538bf8385f3247db640d9b4b3fb6acc',
+    'compare-gamma.vcf': 'ba7d1152ffe4ecbc68bfd32870103d0916946475285014ec76ea1b8a5338402c',
+    'duplicates.vcf': 'a4d310810c217df5d99672659639e9159f53d5b830997388f900cb6b01c2c241',
+    'groups.vcf': '372268079035c316fa196fd616e0ed9e72be6c29436f2dfdc7838248b4972e0b',
+    'media.vcf': 'f9eb0d1111d377034ea0badb95a674aebd360ac70610e3412cb3deebae596e42',
+    'no-uid.vcf': 'b4586ef489a034eed5dfaf1d80683da0b4aa13341e8381ad39b7808f26af1074',
+    'phones.vcf': '1aa7d03d8820bdd52d4b365a4728c2fbe20b9cecd995f619463f2b0be3577c69',
+    'sample.vcf': '33e09f1be7356e41384009fc36aaa7f1d121db83c5ca6f752e046736fdf0b831',
+    'vendors.vcf': '80039c1335be8f01e5f539d1972b01633d9af420b14a6f423e4d9fe3d2e2e157',
+  }
+  for (const [name, hash] of Object.entries(baselineHashes)) {
+    const text = readFileSync(new NodeURL(`../examples/${name}`, import.meta.url), 'utf8')
+    const out = serializeVCardFile(parseVCardFile(text).contacts)
+    check(`default 3.0 output for ${name} is unchanged`, createHash('sha256').update(out).digest('hex'), hash)
+  }
+
+  // ---- 4.0 output rules ----
+  const v4Parsed = parseVCardFile(vcard4Text)
+  const out4 = serializeVCardFile(v4Parsed.contacts, '4.0')
+  const out3From4 = serializeVCardFile(v4Parsed.contacts, '3.0')
+  const lines4 = out4.split('\r\n')
+
+  check('vcard4.vcf parses three cards', v4Parsed.contacts.length, 3)
+  check('4.0 output starts with BEGIN:VCARD', lines4[0], 'BEGIN:VCARD')
+  check('VERSION:4.0 is directly after BEGIN', lines4[1], 'VERSION:4.0')
+  check('4.0 output ends with CRLF', out4.endsWith('\r\n'), true)
+  check('4.0 output has no bare LF', /(^|[^\r])\n/.test(out4), false)
+  check('4.0 output has no lone CR', /\r(?!\n)/.test(out4), false)
+  check(
+    'every 4.0 physical line is at most 75 octets',
+    Math.max(...lines4.filter(Boolean).map((line) => Buffer.byteLength(line, 'utf8'))),
+    75
+  )
+  check('4.0 output has no QUOTED-PRINTABLE', /QUOTED-PRINTABLE/i.test(out4), false)
+  check('4.0 output has no CHARSET parameter', /CHARSET/i.test(out4), false)
+  check('4.0 PHOTO is a data URI', /^PHOTO:data:image\/jpeg;base64,/m.test(out4), true)
+  check('4.0 output writes PREF=1', out4.includes('PREF=1'), true)
+  check('4.0 output has no TYPE=PREF', /TYPE=[^;:\r\n]*PREF/i.test(out4), false)
+  check('3.0 output from a 4.0 source writes ENCODING=b', /^PHOTO;ENCODING=b;TYPE=JPEG:/m.test(out3From4), true)
+  check('3.0 output keeps KIND:group unchanged', /^KIND:group$/m.test(out3From4), true)
+  check('3.0 output keeps MEMBER unchanged', /^MEMBER:/m.test(out3From4), true)
+  check('3.0 output keeps ANNIVERSARY unchanged', /^ANNIVERSARY:2010-05-20$/m.test(out3From4), true)
+  check('3.0 output keeps GENDER unchanged', /^GENDER:M$/m.test(out3From4), true)
+  check('4.0 output keeps ANNIVERSARY unchanged', /^ANNIVERSARY:2010-05-20$/m.test(out4), true)
+
+  const internetContact = plainContact({
+    fn: 'Internet Person',
+    n: { family: 'Person', given: 'Internet', additional: '', prefix: '', suffix: '' },
+    email: [{ id: 'e', value: 'internet@example.com', type: 'work, internet' }],
+  })
+  const internet4 = serializeVCardFile([internetContact], '4.0')
+  const internet3 = serializeVCardFile([internetContact], '3.0')
+  check('4.0 removes INTERNET from EMAIL', /^EMAIL[^:\r\n]*INTERNET/im.test(internet4), false)
+  check('3.0 keeps INTERNET on EMAIL', /INTERNET/i.test(internet3), true)
+
+  const prefContact = plainContact({
+    fn: 'Pref Person',
+    n: { family: 'Person', given: 'Pref', additional: '', prefix: '', suffix: '' },
+    tel: [{ id: 't', value: '+1 555 0101', type: 'cell, pref' }],
+  })
+  check(
+    'a 3.0 TYPE=PREF becomes a 4.0 PREF=1 parameter',
+    serializeVCardFile([prefContact], '4.0').includes('TEL;TYPE=CELL;PREF=1:+1 555 0101'),
+    true
+  )
+  check(
+    'a 3.0 TYPE=PREF stays TYPE=PREF in 3.0 output',
+    serializeVCardFile([prefContact], '3.0').includes('TEL;TYPE=CELL,PREF:+1 555 0101'),
+    true
+  )
+  const prefSource = parseVCardFile(
+    'BEGIN:VCARD\r\nVERSION:4.0\r\nFN:Pref Source\r\nN:Source;Pref;;;\r\nTEL;TYPE=cell;PREF=1:+1 555 0102\r\nEND:VCARD\r\n'
+  ).contacts
+  check('a 4.0 PREF=1 is read back into the type', prefSource[0]?.tel?.[0]?.type, 'cell, pref')
+  check(
+    'a 4.0 PREF=1 survives a 4.0 round trip',
+    serializeVCardFile(prefSource, '4.0').includes('TEL;TYPE=CELL;PREF=1:+1 555 0102'),
+    true
+  )
+  check(
+    'a 4.0 tel: TEL gets VALUE=uri in 4.0 output',
+    serializeVCardFile(v4Parsed.contacts, '4.0').includes('VALUE=uri:tel:'),
+    true
+  )
+
+  // ---- octet folding on CJK / emoji / accents ----
+  const foldContact = plainContact({
+    fn: '😀漢é'.repeat(40),
+    n: { family: '漢'.repeat(40), given: '😀'.repeat(40), additional: 'é'.repeat(40), prefix: '', suffix: '' },
+    note: 'é😀漢'.repeat(80),
+    tel: [{ id: 't', value: '漢😀é'.repeat(20), type: 'cell' }],
+  })
+  for (const version of ['3.0', '4.0']) {
+    const folded = serializeVCardFile([foldContact], version)
+    const foldedLines = folded.split('\r\n').filter(Boolean)
+    check(
+      `${version} folding keeps every physical line at 75 octets or less`,
+      Math.max(...foldedLines.map((line) => Buffer.byteLength(line, 'utf8'))),
+      75
+    )
+    check(`${version} folding introduces no replacement character`, folded.includes('\uFFFD'), false)
+    const back = parseVCardFile(folded).contacts[0]
+    check(`${version} folding preserves the full name`, back?.fn, foldContact.fn)
+    check(`${version} folding preserves the note`, back?.note, foldContact.note)
+    check(`${version} folding preserves the family name`, back?.n?.family, foldContact.n.family)
+    check(`${version} folding preserves the phone`, back?.tel?.[0]?.value, foldContact.tel[0].value)
+  }
+
+  // ---- four round trips and the export check ----
+  const mediaContacts = parseVCardFile(
+    readFileSync(new NodeURL('../examples/media.vcf', import.meta.url), 'utf8')
+  ).contacts
+  const roundTrips = [
+    ['3.0', '3.0', mediaContacts],
+    ['3.0', '4.0', mediaContacts],
+    ['4.0', '3.0', v4Parsed.contacts],
+    ['4.0', '4.0', v4Parsed.contacts],
+  ]
+  for (const [from, to, contacts] of roundTrips) {
+    const text = serializeVCardFile(contacts, to)
+    const checkResult = checkExportedContacts(contacts, text, to)
+    check(`${from} -> ${to} export check has no differences`, checkResult.count, 0)
+    check(`${from} -> ${to} re-parses the same number of cards`, parseVCardFile(text).contacts.length, contacts.length)
+    check(`${to} output has VERSION directly after BEGIN`, text.split('\r\n')[1], `VERSION:${to}`)
+  }
+
+  const mediaText = serializeVCardFile(mediaContacts)
+  const damagedText = mediaText.replace('FN:Grace JPEG', 'FN:Grace Damaged')
+  const damagedCheck = checkExportedContacts(mediaContacts, damagedText, '3.0')
+  check('the export check finds a deliberately damaged field', damagedCheck.count > 0, true)
+  check(
+    'the damaged field is named in the difference list',
+    damagedCheck.differences.some((difference) => difference.label.includes('Full name')),
+    true
+  )
+  const missingCardCheck = checkExportedContacts(mediaContacts, serializeVCardFile(mediaContacts.slice(1)), '3.0')
+  check('the export check finds a missing card', missingCardCheck.differences.some((row) => row.label === 'Card count'), true)
+
+  const manyDifferences = Array.from({ length: 70 }, (_, index) => ({
+    label: `Difference ${index}`,
+    expected: 'a',
+    actual: 'b',
+  }))
+  const differenceSummary = summarizeExportDifferences(manyDifferences)
+  check('the export dialog shows at most 50 differences', differenceSummary.rows.length, MAX_VISIBLE_EXPORT_DIFFERENCES)
+  check('the export dialog states how many differences are hidden', differenceSummary.hidden, 20)
+  check('the export dialog has the required title', differenceSummary.title, 'Export check found 70 differences')
+
+  // ---- store: check result, savedRevision and history ----
+  await loadFiles([new FakeFile('vcard4-export.vcf', vcard4Text)])
+  const loaded4 = get(files).find((file) => file.name === 'vcard4-export.vcf')
+  check('a loaded 4.0 file keeps its check result', loaded4?.check?.cards, 3)
+  check('a clean 4.0 file has no check errors', loaded4?.check?.totals?.error, 0)
+
+  const revBefore4 = loaded4.savedRevision
+  const historyBefore4 = JSON.stringify(history.labels())
+  const started4 = exportOpenFile(loaded4, '4.0')
+  const after4 = get(files).find((file) => file.id === loaded4.id)
+  check('a 4.0 full export starts', started4, true)
+  check('a 4.0 full export marks the file saved', after4.savedRevision, after4.revision)
+  check('a 4.0 full export keeps the saved revision', after4.savedRevision, revBefore4)
+  check('a 4.0 full export adds no history entry', JSON.stringify(history.labels()), historyBefore4)
+
+  toggleSelect(loaded4.id, loaded4.contacts[0].id)
+  const selectedBefore4 = get(files).find((file) => file.id === loaded4.id).savedRevision
+  const selectedStarted4 = exportSelectedContacts(loaded4, [loaded4.contacts[0].id], '4.0')
+  const selectedAfter4 = get(files).find((file) => file.id === loaded4.id)
+  check('a 4.0 selected export starts', selectedStarted4, true)
+  check('a 4.0 selected export does not change savedRevision', selectedAfter4.savedRevision, selectedBefore4)
+  check('a 4.0 selected export keeps the selection', get(selection).get(loaded4.id)?.has(loaded4.contacts[0].id), true)
+  clearSelection(loaded4.id)
+
+  const plan4 = buildFileExportPlan(loaded4, '4.0')
+  check('the full export plan reports a clean check', plan4.check.ok, true)
+  const selectedPlan4 = buildSelectedExportPlan(loaded4, [loaded4.contacts[0].id], '4.0')
+  check('the selected export plan reports a clean check', selectedPlan4.check.ok, true)
+  check('the selected export plan never marks the file saved', selectedPlan4.markSaved, false)
+
+  // A contact the writer genuinely cannot reproduce: a forged unknown line
+  // that contains a newline splits into two properties on re-parse. The check
+  // must catch that and pause the download until the user confirms.
+  const badSource = plainContact({
+    fn: 'Broken Export',
+    n: { family: 'Export', given: 'Broken', additional: '', prefix: '', suffix: '' },
+    unknownLines: ['X-A:one\nX-B:two'],
+  })
+  const contactId4 = get(files).find((file) => file.id === loaded4.id).contacts[0].id
+  batchSetField(loaded4.id, [contactId4], 'org', 'Dirty For Pause')
+  const dirtyBeforePause = get(files).find((file) => file.id === loaded4.id)
+  check('the file is dirty before the paused export', isDirty(dirtyBeforePause), true)
+  const savedBeforePause = dirtyBeforePause.savedRevision
+  let paused4 = null
+  const pausedStarted4 = exportOpenFile(
+    { ...dirtyBeforePause, contacts: [badSource] },
+    '3.0',
+    { onDifferences: (plan) => (paused4 = plan) }
+  )
+  check('a failing export check pauses the full export', pausedStarted4, false)
+  check('a failing export check hands the plan to the caller', paused4?.check?.ok, false)
+  check('the paused plan lists the differences', paused4?.check?.count > 0, true)
+  check(
+    'a paused full export does not mark the file saved',
+    get(files).find((file) => file.id === loaded4.id).savedRevision,
+    savedBeforePause
+  )
+  check('the paused full export leaves the file dirty', isDirty(get(files).find((file) => file.id === loaded4.id)), true)
+
+  let pausedSelected4 = null
+  const pausedSelectedStarted4 = exportSelectedContacts(
+    { id: null, name: 'paused.vcf', contacts: [badSource] },
+    [badSource.id],
+    '3.0',
+    { onDifferences: (plan) => (pausedSelected4 = plan) }
+  )
+  check('a failing export check pauses the selected export', pausedSelectedStarted4, false)
+  check('the selected pause hands the plan to the caller', pausedSelected4?.check?.ok, false)
+
+  const downloadAnyway = downloadExportPlan(paused4)
+  const afterAnyway = get(files).find((file) => file.id === loaded4.id)
+  check('downloading after a pause starts', downloadAnyway, true)
+  check('downloading after a pause marks the file saved', afterAnyway.savedRevision, afterAnyway.revision)
+
+  const utf16File = new FakeFile('utf16-load.vcf', '', bomLe)
+  await loadFiles([utf16File])
+  const loadedUtf16 = get(files).find((file) => file.name === 'utf16-load.vcf')
+  check('loadFiles decodes a UTF-16LE BOM file', loadedUtf16?.contacts?.length, 1)
+  check('loadFiles stores the import check for UTF-16 files', loadedUtf16?.check?.cards, 1)
+
+  await loadFiles([new FakeFile('history-check.vcf', vcard('History Check'))])
+  const historyFile = get(files).find((file) => file.name === 'history-check.vcf')
+  const checkBeforeEdit = historyFile.check
+  batchSetField(historyFile.id, [historyFile.contacts[0].id], 'org', 'Check Org')
+  undo()
+  const historyRestored = get(files).find((file) => file.id === historyFile.id)
+  check('undo restores the import check object', historyRestored?.check === checkBeforeEdit, true)
+
+  const newFileId = createNewFile()
+  const newFile = get(files).find((file) => file.id === newFileId)
+  check('a new empty file has no check field', newFile?.check === undefined, true)
+  closeFile(newFileId)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

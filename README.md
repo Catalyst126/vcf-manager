@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.17.0
+# Local vCard Manager — v0.18.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -37,7 +37,9 @@ CHANGELOG.md         # version history
 src/
   lib/
     vcard-parser.js   # raw-line + cozy-vcard hybrid parser -> internal contact model
-    vcard-writer.js    # internal contact model -> vCard 3.0 text (escaping, folding)
+    vcard-writer.js    # internal contact model -> vCard 3.0 (default) or 4.0 text (escaping, octet folding)
+    vcard-check.js     # read-only import checks: byte decoding + structural scan of raw text
+    export-check.js    # pure export verification: re-parse the output and compare with the source
     file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, group ops, edits, missing-UID repair, file creation, revision tokens + dirty tracking, close-with-unsaved-changes flow, shared commit() and undo/redo
     history.js         # pure undo/redo stack (50 steps) + toolbar state + keyboard shortcut decision
     contact-identity.js # shared "same contact" rules: UID/email/phone/name normalization and matching
@@ -50,7 +52,7 @@ src/
     data/country-calling-codes.js # offline country -> calling code + trunk prefix table
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
-    export-file.js       # the one export path: serialize -> download -> mark the file saved
+    export-file.js       # the one export path: build plan + check -> download -> mark the file saved
     export-selected.js   # pure selected-contact subset + safe "… (selected N).vcf" name
     id.js              # shared id generator
   components/
@@ -58,6 +60,8 @@ src/
     Settings.svelte     # drag-action popover
     DropConfirm.svelte  # "ask each time" confirmation dialog (single or bulk)
     CloseConfirm.svelte # "unsaved changes" dialog when closing a dirty file
+    FileCheckModal.svelte # import report: versions, error/warning counts, line numbers
+    ExportCheckModal.svelte # pre-download warning when the export check finds differences
     FilePanel.svelte    # per-file list + text/group filters; selection bar; export button; file-actions menu; group operations; SortableJS drop target/source
     ContactRow.svelte   # one contact row; checkbox, drag handle, group badges, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
@@ -85,4 +89,6 @@ examples/
   media.vcf            # birthday/photo fixture: all date forms, unusual, embedded/link/invalid images
   vendors.vcf          # vendor-field fixture: Apple, Android, Microsoft, unknown, __proto__, standard fields
   phones.vcf           # phone fixture: national/international formats, tel:, extensions, letters, short/USSD codes
+  vcard4.vcf           # vCard 4.0 fixture: PREF=1, tel: URIs, data-URI photo, KIND/MEMBER, CJK + emoji folding
+  broken.vcf           # deliberately broken fixture: missing/unknown VERSION, stray BEGIN/END, nested BEGIN, 4.0 QP
 ```

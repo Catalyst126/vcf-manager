@@ -5,6 +5,7 @@
 
 import { writable, derived, get } from 'svelte/store'
 import { parseVCardFile } from './vcard-parser.js'
+import { checkVcardText, decodeVcardBytes } from './vcard-check.js'
 import { newId } from './id.js'
 import { hasUid } from './contact-identity.js'
 import { categoriesEqual, combineCategories, getCategories, setCategories } from './categories.js'
@@ -84,6 +85,7 @@ function snapshotFiles(list) {
     contacts: file.contacts,
     warnings: file.warnings,
     versionsSeen: file.versionsSeen,
+    check: file.check,
     revision: file.revision,
   }))
 }
@@ -111,6 +113,7 @@ function applyHistorySnapshot(snapshot) {
     contacts: entry.contacts,
     warnings: entry.warnings,
     versionsSeen: entry.versionsSeen,
+    check: entry.check,
     revision: entry.revision,
     savedRevision: currentById.has(entry.id)
       ? currentById.get(entry.id).savedRevision
@@ -188,12 +191,12 @@ export function shouldWarnBeforeUnload(dirtyIds) {
   return !!dirtyIds && dirtyIds.size > 0
 }
 
-function readAsText(file) {
+function readAsBytes(file) {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.onload = () => resolve(String(reader.result))
+    reader.onload = () => resolve(reader.result)
     reader.onerror = () => reject(reader.error)
-    reader.readAsText(file, 'utf-8')
+    reader.readAsArrayBuffer(file)
   })
 }
 
@@ -202,8 +205,9 @@ export async function loadFiles(fileList) {
   const incoming = Array.from(fileList)
   const loaded = []
   for (const file of incoming) {
-    const text = await readAsText(file)
-    const { contacts, warnings, versionsSeen } = parseVCardFile(text)
+    const bytes = await readAsBytes(file)
+    const decoded = decodeVcardBytes(bytes)
+    const { contacts, warnings, versionsSeen } = parseVCardFile(decoded.text)
     const revision = newRevision()
     loaded.push({
       id: `f-${nextFileId++}`,
@@ -212,6 +216,7 @@ export async function loadFiles(fileList) {
       contacts,
       warnings,
       versionsSeen,
+      check: checkVcardText(decoded.text),
       revision,
       savedRevision: revision,
     })

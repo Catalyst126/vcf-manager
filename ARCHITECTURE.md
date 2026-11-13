@@ -41,7 +41,9 @@ Everything in the app operates on one internal contact shape, produced by
 `src/lib/vcard-parser.js` and consumed by every component and by
 `src/lib/vcard-writer.js`. If you're adding a feature, this is the shape to
 work with — don't reach into raw vCard text anywhere except inside the
-parser/writer:
+parser, the writer, and the two read-only check modules (`vcard-check.js`
+and `export-check.js`, which inspect text but never build or change a
+contact):
 
 ```js
 {
@@ -84,8 +86,14 @@ A "file" object (what lives in the `files` store) is:
 
 ```js
 { id: 'f-...', name: 'contacts.vcf', size: 1234, contacts: [...], warnings: [...], versionsSeen: ['3.0'],
+  check: { cards, versions, issues, totals, issueCount, kindGroups },  // import report
   revision: 42, savedRevision: 42 }  // see "Saved state" below
 ```
+
+`check` is the read-only report `vcard-check.js` produced from the raw text
+at load time. Files created in the app (`createNewFile`,
+`createFileFromContacts`) have no `check` field; the panel tolerates that,
+and undo/redo snapshots restore the object exactly as it was.
 
 New/empty files (from "New file") have the same shape with `contacts: []`.
 
@@ -95,7 +103,14 @@ New/empty files (from "New file") have the same shape with `contacts: []`.
 src/
   lib/
     vcard-parser.js   Text -> internal contact model. See "Parser" below.
-    vcard-writer.js   Internal contact model -> vCard 3.0 text. See "Writer" below.
+    vcard-writer.js   Internal contact model -> vCard 3.0 (default) or 4.0
+                       text. See "Writer" below.
+    vcard-check.js     Read-only import checks: BOM-based byte decoding,
+                       structural scan of raw text (missing VERSION/FN/N,
+                       unknown versions, stray BEGIN/END, QUOTED-PRINTABLE or
+                       CHARSET in 4.0, duplicate UIDs, replacement characters,
+                       KIND:group), and the 100-issue dialog summary. Never
+                       changes a contact and never throws.
     file-state.js     The single source of truth: open files, active file,
                        layout mode, selection, and every mutation (copy,
                        move, batch ops, edit, create, close, cleaned-file
@@ -146,12 +161,18 @@ src/
     settings.js       localStorage-backed settings (currently just dragAction).
     download.js       The one DOM-touching helper split out of file-state.js:
                        triggers a browser file-save via a throwaway <a download>.
-    export-file.js    exportOpenFile(): serialize + start the download +
-                       mark the file exported. Shared by the panel button and
-                       the close dialog so there is one export path.
-                       exportSelectedContacts(): the partial-copy action; it
-                       serializes only the selected contacts and never marks
-                       the file exported.
+    export-file.js    The one export path: build a plan (serialize + check),
+                       start the download, and mark the file exported (full
+                       export only). Shared by the panel buttons and the close
+                       dialog. When the check finds a difference the download
+                       pauses and the plan is handed to the caller's
+                       onDifferences callback instead.
+    export-check.js    Pure export verification: re-parses the text the writer
+                       produced and compares it with the source contacts using
+                       the app's own parser and isIdentical() rules. Version
+                       differences the writer is supposed to make are
+                       canonicalized on both sides. Also owns the 50-row
+                       dialog summary. No store or DOM access.
     export-selected.js  Pure selected-export helpers: file-order subset by
                        selection id, the safe "<base> (selected N).vcf" name,
                        and the shared plan used by the button and the action.
@@ -189,9 +210,15 @@ src/
                         picker, before/after preview, skipped groups, and one
                         confirmed store call.
     FilePanel.svelte    Per-file list: text + group filters, selection bar,
-                         full and selected-only export buttons, file-actions
-                         menu, group operations, and the SortableJS instance
-                         (drag source + drop target).
+                         full (3.0/4.0) and selected-only export menus,
+                         file-actions menu (including Check file…), group
+                         operations, and the SortableJS instance (drag source
+                         + drop target).
+    FileCheckModal.svelte  Read-only import report: card/version counts,
+                         errors/warnings/information, line numbers, and the
+                         100-issue cap.
+    ExportCheckModal.svelte  Pre-download warning: lists at most 50 field
+                         differences and offers Download anyway or Cancel.
     ContactRow.svelte   One contact: checkbox, drag handle, group badges,
                          expand/collapse, read-only detail grid OR
                          <ContactEditor>, raw-source toggle. Expands photos
@@ -226,6 +253,13 @@ examples/
   phones.vcf         Phone fixture: national/international formats, 00
                       prefixes, tel: values, extensions, letters, short codes,
                       USSD codes, pause characters, and a labeled phone.
+  vcard4.vcf         vCard 4.0 fixture: PREF=1, TEL tel: URIs, a data-URI
+                      photo, KIND/MEMBER/ANNIVERSARY/GENDER, CJK text and an
+                      emoji grapheme cluster that must fold safely.
+  broken.vcf         Deliberately broken fixture: missing/unknown VERSION,
+                      missing FN/N, stray BEGIN/END, a nested BEGIN, a line
+                      without a colon, 4.0 QUOTED-PRINTABLE/CHARSET, a
+                      replacement character, duplicate UIDs, and KIND:group.
 ```
 
 ## Parser (`vcard-parser.js`)
@@ -253,17 +287,40 @@ with its group kept, so nothing is dropped.
 ## Writer (`vcard-writer.js`)
 
 A genuinely thin serializer, as the spec asked for — it does not call
-`cozy-vcard`'s own writer at all. For every field the app models, it:
+`cozy-vcard`'s own writer at all. `serializeVCardFile(contacts, version)`
+writes vCard **3.0 by default**; pass `'4.0'` for a vCard 4.0 export. For
+every field the app models, it:
 
-- Always emits `VERSION:3.0`.
+- Emits `VERSION:3.0` or `VERSION:4.0` directly after `BEGIN:VCARD`.
 - Uppercases and joins `TYPE=` params (`TEL;TYPE=CELL,PREF:`), never the
   bare `TEL;CELL:` (2.1) or lowercase `TEL;type=cell` (4.0) forms.
 - Escapes `\`, `,`, `;`, and newlines per the vCard spec, and folds any
-  line over 75 characters with a single-space continuation prefix.
+  line over **75 octets** (UTF-8 bytes, not characters) with a single-space
+  continuation prefix. Continuation chunks use 74 content octets because the
+  space counts too, and a multi-byte character is never split.
+
+The 4.0-specific rules are deliberately small and testable:
+
+- `TYPE=PREF` becomes a separate `PREF=1` parameter; `PREF=0` is dropped.
+- `INTERNET` is removed from `EMAIL` TYPE lists.
+- A `TEL` value that already starts with `tel:` gets `VALUE=uri`.
+- Embedded photos become `PHOTO:data:<mime>;base64,<bytes>`.
+- `QUOTED-PRINTABLE` is decoded and the parameter removed; `CHARSET` is
+  removed. Both are invalid in 4.0.
+- Going back to 3.0, a data-URI photo from a 4.0 source becomes
+  `PHOTO;ENCODING=b;TYPE=<MIME>:`.
 
 For anything captured in `unknownLines` at parse time, it re-emits that
-line **verbatim** (through the same folding pass, nothing else). That line
-keeps whatever parameter syntax it arrived with — see deviation #3 below.
+line (through the same folding pass). PHOTO and the two invalid 4.0
+parameters are the only properties it rewrites for version conversion;
+everything else — `LABEL`, `MAILER`, `CLASS`, `NAME`, `PROFILE`, `AGENT`,
+`UID`, `KIND`, `MEMBER`, `ANNIVERSARY`, `GENDER`, and every other property
+the app doesn't model — passes through unchanged. No property is ever
+silently dropped. See deviation #3 below.
+
+The default 3.0 output is unchanged byte-for-byte for ASCII input;
+`npm run verify` pins SHA-256 hashes of every example fixture for that
+reason.
 
 Items that carry a label are written as a pair with a freshly numbered group
 (`item1.TEL` immediately followed by `item1.X-ABLabel:`), so the label
@@ -463,12 +520,17 @@ is a derived store with the ids of the open files where that is true:
   when something actually changed (a no-op group operation leaves the file
   clean). A future rename must bump it too; no rename operation exists today.
 - Selection, filters, layout and settings never touch `revision`.
-- `exportOpenFile()` (in `export-file.js`) serializes, starts the download,
-  then calls `markExported(fileId)`, which sets `savedRevision = revision`.
+- `exportOpenFile()` (in `export-file.js`) builds a plan, re-parses the text
+  it is about to write (`export-check.js`), and only then starts the download
+  and calls `markExported(fileId)`, which sets `savedRevision = revision`.
+  When the check finds a difference, the download does **not** start, the
+  file stays dirty, and the plan goes to the caller's `onDifferences`
+  callback, which opens `ExportCheckModal` ("Download anyway" / "Cancel").
   The browser cannot confirm that a download finished, so **"saved" means
   "the export was started"**, not "the file reached the disk".
-- Export of selected contacts (v0.14.0) does not change savedRevision. It is a
-  partial copy, not a save of the open file.
+- Export of selected contacts (v0.14.0) follows the same check-and-pause
+  path but never changes savedRevision. It is a partial copy, not a save of
+  the open file.
 
 The UI shows a dot on a dirty file's toolbar chip (tooltip "Unsaved changes")
 and an "Unsaved changes" label beside its Export button. `requestCloseFile()`
@@ -675,16 +737,21 @@ mode.
    virtual-DOM-free reactivity) fighting over the same list, which is a
    known source of subtle bugs in Svelte+SortableJS integrations.
 
-3. **PHOTO and other unmodeled properties are passthrough, not
-   re-normalized to strict 3.0.** The spec's 3.0-only rule (e.g.
-   `ENCODING=b` not `ENCODING=BASE64`) is enforced for every field the app
-   models. For fields it doesn't model, `unknownLines` preserves the
-   *data* by re-emitting the original line verbatim — but if that line used
-   2.1- or 4.0-specific parameter syntax, that syntax survives too. Fully
-   normalizing arbitrary unmodeled properties would mean understanding
-   every vCard property that exists, which isn't a "thin serializer"
-   anymore. This is the same trade-off the spec already accepts for 2.1
-   sources in general ("some fields may have parsed lossily").
+3. **Unmodeled properties are passthrough, with two explicit 4.0
+   conversions.** The spec's 3.0-only rule (e.g. `ENCODING=b` not
+   `ENCODING=BASE64`) is enforced for every field the app models. For fields
+   it doesn't model, `unknownLines` preserves the *data* by re-emitting the
+   original line — but if that line used 2.1- or 4.0-specific parameter
+   syntax, that syntax survives too. Fully normalizing arbitrary unmodeled
+   properties would mean understanding every vCard property that exists,
+   which isn't a "thin serializer" anymore. The two deliberate exceptions
+   are PHOTO (3.0 `ENCODING=b` ↔ 4.0 `data:` URI, because the two versions
+   spell embedded bytes differently) and 4.0 export of
+   `ENCODING=QUOTED-PRINTABLE` / `CHARSET` (decoded and removed, because 4.0
+   forbids both). Everything else, including `LABEL`, `MAILER`, `CLASS`,
+   `NAME`, `PROFILE`, and `AGENT`, stays byte-for-byte unchanged.
+   This is the same trade-off the spec already accepts for 2.1 sources in
+   general ("some fields may have parsed lossily").
 
 4. **No virtualized list.** The spec suggested `@tanstack/virtual` or
    `svelte-virtual-list` if contact counts might exceed a few hundred.
@@ -709,8 +776,18 @@ mode.
   v0.15.0's birthday/photo views, editor, bulk-removal window, undo, and
   export were clicked through that way. v0.16.0's vendor-field dialog
   (grouping, counts, select-all, unknown warning, prefix option, Apply, and
-  undo) was also clicked through that way. Older flows, CSS layout, and actual
-  mouse-drag behavior remain review-only, and no automated suite covers them.
+  undo) was also clicked through that way. **v0.18.0's export menu, Check
+  file dialog, export-differences dialog, and close-with-unsaved-changes
+  pause were not clicked through in a browser** — they are covered by the
+  build, Node checks of the pure modules, and code review only. Older flows,
+  CSS layout, and actual mouse-drag behavior remain review-only, and no
+  automated suite covers them.
+- **The import and export checks are structural, not authoritative.** They
+  look for missing/unknown fields, invalid 4.0 syntax, stray BEGIN/END,
+  duplicate UIDs, decoding damage, and writer/re-parse differences. A defect
+  shared by the parser and writer (both work on the same internal model) can
+  pass the export check, and neither check proves that another vCard client
+  will accept the file.
 - **Birthday/photo parsing is intentionally narrow.** Only the first BDAY and
   first PHOTO line are displayed, while every matching line is replaced or
   removed on write. Embedded photos must be base64 (with or without a
