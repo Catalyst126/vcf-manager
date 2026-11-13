@@ -34,6 +34,13 @@ export function formatBirthdayLine(value) {
   return `BDAY:${value}`
 }
 
+/** Serialize one ANNIVERSARY value (the standard property, vCard 4.0). The
+ * vCard 3.0 writer passes this line through unchanged, like every other
+ * unmodeled property. */
+export function formatAnniversaryLine(value) {
+  return `ANNIVERSARY:${escapeValue(value)}`
+}
+
 /** Serialize one JPEG photo as the required vCard 3.0 line. The writer folds
  * it with every other line when the contact is exported. */
 export function formatPhotoLine(base64) {
@@ -50,7 +57,14 @@ function joinComponents(parts) {
 function typeTokens(typeStr) {
   return String(typeStr ?? '')
     .split(/[,;]/)
-    .map((t) => t.trim().toUpperCase())
+    .map((t) => {
+      const token = t.trim()
+      if (!token) return ''
+      // A converted custom label is stored as X-<label>. vCard TYPE values are
+      // case-insensitive, but keeping the label's own case reads better and is
+      // what the converter promises. Every standard token is still uppercased.
+      return /^x-/i.test(token) ? token : token.toUpperCase()
+    })
     .filter(Boolean)
 }
 

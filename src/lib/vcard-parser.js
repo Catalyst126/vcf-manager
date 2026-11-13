@@ -293,6 +293,60 @@ export function stripPropertyGroup(line) {
   return namePart.replace(/^[A-Za-z0-9-]+\./, '') + left.slice(namePart.length) + text.slice(colon)
 }
 
+/** Split a raw line at its first colon without unescaping the value. Returns
+ * null for a line with no colon. */
+function splitRawProperty(line) {
+  const text = String(line ?? '')
+  const colon = text.indexOf(':')
+  if (colon === -1) return null
+  const left = text.slice(0, colon)
+  const semi = left.indexOf(';')
+  const namePart = semi === -1 ? left : left.slice(0, semi)
+  const paramsRaw = semi === -1 ? '' : left.slice(semi + 1)
+  return { namePart, paramsRaw, value: text.slice(colon + 1) }
+}
+
+/** Parameters of a raw line as [{ name, value }]. Names are uppercase; a bare
+ * vCard 2.1 token such as ";CELL" has an empty value. Order is preserved. */
+export function parsePropertyParameters(line) {
+  const parts = splitRawProperty(line)
+  if (!parts || !parts.paramsRaw) return []
+  const out = []
+  for (const part of parts.paramsRaw.split(';')) {
+    if (!part) continue
+    const eq = part.indexOf('=')
+    if (eq === -1) out.push({ name: part.trim().toUpperCase(), value: '' })
+    else out.push({ name: part.slice(0, eq).trim().toUpperCase(), value: part.slice(eq + 1).trim() })
+  }
+  return out
+}
+
+/** Remove one named parameter from a raw line, leaving every other parameter,
+ * the group prefix and the value untouched. Returns the line unchanged when
+ * the parameter is absent. */
+export function removePropertyParameter(line, name) {
+  const parts = splitRawProperty(line)
+  if (!parts || !parts.paramsRaw) return String(line ?? '')
+  const target = String(name ?? '').trim().toUpperCase()
+  const kept = []
+  for (const part of parts.paramsRaw.split(';')) {
+    if (!part) continue
+    const eq = part.indexOf('=')
+    const key = (eq === -1 ? part : part.slice(0, eq)).trim().toUpperCase()
+    if (key !== target) kept.push(part)
+  }
+  const head = parts.namePart + (kept.length ? `;${kept.join(';')}` : '')
+  return `${head}:${parts.value}`
+}
+
+/** Replace the value of a raw line, keeping its name, group and parameters. */
+export function setPropertyValue(line, value) {
+  const text = String(line ?? '')
+  const colon = text.indexOf(':')
+  if (colon === -1) return text
+  return `${text.slice(0, colon)}:${String(value ?? '')}`
+}
+
 /** True when a raw line is a CATEGORIES property, optionally written with a
  * property-group prefix (item1.CATEGORIES:) and/or parameters
  * (CATEGORIES;TYPE=...:). The property name is matched case-insensitively. */

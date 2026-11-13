@@ -1,5 +1,19 @@
 # Changelog
 
+## v0.19.0
+
+- The file-actions menu has **Convert vendor fields…**. Choose the selected contacts or the whole file, tick one or more rules, preview every change, then apply. Every rule is ticked by default and each one shows its change and contact count.
+- **Custom labels** turns an Apple grouped `X-ABLabel` on a phone, email, URL, or address into a standard `TYPE`: `Mobile` becomes `CELL`, `Home` becomes `HOME`, `Work` becomes `WORK`, and any other label becomes `TYPE=X-<label>`. Quotes, semicolons, colons, commas, and control characters are removed, spaces become one hyphen, the value is capped at 40 characters, and an existing `TYPE` is kept and never duplicated (compared case-insensitively). `Other` and `HomePage` have no standard equivalent and are left alone.
+- **Birthday without a year** turns `BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15` into the no-year form `BDAY;X-APPLE-OMIT-YEAR=1604:--03-15`. A different year, a date without the parameter, or an impossible date is left unchanged.
+- **Anniversary date** turns a grouped `X-ABDATE` labeled `Anniversary` into the standard `ANNIVERSARY` field. It only writes the field when the contact has no anniversary yet; an existing `ANNIVERSARY` is never overwritten. The dialog marks this rule as vCard 4.0 only.
+- **Remove the vendor line after conversion** is off by default. When ticked, only lines that were actually converted are removed; skipped and unconverted lines always stay. Running the same conversion twice changes nothing the second time.
+- Fields with no standard equivalent — `X-ABUID`, `X-APPLE-*`, `X-ABRELATEDNAMES`, `X-SOCIALPROFILE`, `X-PHONETIC-*`, `X-ABADR`, and every other unmapped `X-` field — are listed as **No standard equivalent (left unchanged)** with their line and contact counts. They are never touched.
+- The dialog previews before → after (at most 100 rows) with the total, groups skipped values by reason with examples, and ends with **The result is not tested on any device.**
+- A converted field exports with its `TYPE`; its group prefix and `X-ABLabel` are written only when the original label is kept, so labels cannot cross-wire after a merge. Custom `X-` type tokens keep their case (`TYPE=X-Mother`). The default 3.0 output of the existing fixtures is still byte-identical.
+- Apply uses one atomic `files.update`: only changed contacts are replaced and marked edited, the original `raw` snapshot stays untouched, the file becomes dirty, and one undo step restores everything.
+- Added `examples/apple-export.vcf` with Mobile/Home/Work/Other/HomePage and custom labels, a label that cleans down to nothing, a `;`-containing label, a CJK label, a 1604 birthday, Anniversary dates (including an existing and a different one), and a `__proto__` group.
+- Added `npm run verify` checks for every mapping and skip reason, label cleanup and the 40-character cap, duplicate `TYPE`, both birthday forms, anniversary conflicts, keep/remove modes, idempotence, the no-equivalent list, the 100-row preview, 5000 contacts, a 1 MB label, bad input, `__proto__`, 3.0/4.0 round trips, store atomicity/undo, the fixture, and the unchanged 3.0 fixture hashes.
+
 ## v0.18.0
 
 - The panel's **Export (.vcf, 3.0)** button now has a **▾** menu with **Export as vCard 4.0**. The default button still writes 3.0, and the batch bar's **Export selected (N)** has the same 4.0 choice.

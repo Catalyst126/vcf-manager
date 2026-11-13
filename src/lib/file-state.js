@@ -12,6 +12,7 @@ import { categoriesEqual, combineCategories, getCategories, setCategories } from
 import { removeBirthday, removePhoto } from './media-fields.js'
 import { removeUnusedGroupPrefixes, removeVendorFields } from './vendor-fields.js'
 import { buildPhonePlan } from './phone-normalize.js'
+import { convertVendorFields } from './vendor-convert.js'
 import * as history from './history.js'
 
 export const MAX_RECOMMENDED_FILES = 5
@@ -31,6 +32,7 @@ export const MUTATING_OPERATIONS = [
   'addGroupToUngrouped',
   'removeMediaFields',
   'removeVendorFieldsForContacts',
+  'convertVendorFieldsForContacts',
   'normalizePhonesForContacts',
   'addMissingUids',
   'createFileFromContacts',
@@ -639,6 +641,52 @@ export function removeVendorFieldsForContacts(fileId, contactIds, selection, rem
     }
   )
   return changed
+}
+
+/** Convert vendor fields to standard fields in one atomic files.update. Only
+ * contacts that actually change are replaced (and marked edited); their
+ * original raw snapshot is preserved. Returns per-rule counts plus the total
+ * and the number of changed contacts. */
+export function convertVendorFieldsForContacts(fileId, contactIds, ruleIds, removeOriginals) {
+  const zero = { labels: 0, 'birthday-year': 0, anniversary: 0, total: 0, contacts: 0 }
+  const rules = Array.isArray(ruleIds) ? [...new Set(ruleIds)] : []
+  const scope = contactIds == null ? null : new Set(Array.isArray(contactIds) ? contactIds : [])
+  if (!fileId || rules.length === 0) return zero
+  if (scope && scope.size === 0) return zero
+
+  let counts = zero
+  commit(
+    () => `Convert vendor fields in ${counts.contacts} contact${counts.contacts === 1 ? '' : 's'}`,
+    (current) => {
+      const file = current.find((f) => f.id === fileId)
+      if (!file) return current
+      const targets = scope ? file.contacts.filter((contact) => scope.has(contact.id)) : file.contacts
+      const result = convertVendorFields(targets, rules, { removeOriginals: removeOriginals === true })
+      counts = {
+        ...result.counts,
+        total: result.total,
+        contacts: result.changedContacts.length,
+      }
+      if (result.changedContacts.length === 0) return current
+
+      const changed = new Set(result.changedContacts)
+      const byId = new Map(result.contacts.map((contact) => [contact.id, contact]))
+      return current.map((f) =>
+        f.id === fileId
+          ? {
+              ...f,
+              contacts: f.contacts.map((contact) => {
+                if (!changed.has(contact.id)) return contact
+                const next = byId.get(contact.id)
+                return next ? { ...next, edited: true } : contact
+              }),
+              revision: newRevision(),
+            }
+          : f
+      )
+    }
+  )
+  return counts
 }
 
 /** Normalize phone values in one atomic files.update. Only phone values and

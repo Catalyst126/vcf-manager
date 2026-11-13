@@ -8,6 +8,7 @@
   import DuplicatesModal from './DuplicatesModal.svelte'
   import RemoveFieldsModal from './RemoveFieldsModal.svelte'
   import VendorCleanupModal from './VendorCleanupModal.svelte'
+  import VendorConvertModal from './VendorConvertModal.svelte'
   import PhoneNormalizeModal from './PhoneNormalizeModal.svelte'
   import FileCheckModal from './FileCheckModal.svelte'
   import ExportCheckModal from './ExportCheckModal.svelte'
@@ -30,6 +31,7 @@
     addGroupToUngrouped,
     removeMediaFields,
     removeVendorFieldsForContacts,
+    convertVendorFieldsForContacts,
     normalizePhonesForContacts,
   } from '../lib/file-state.js'
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
@@ -59,6 +61,8 @@
   let duplicateGroupsCount = 0
   let removeFieldsOpen = false
   let vendorFieldsOpen = false
+  let vendorConvertOpen = false
+  let vendorConvertMessage = ''
   let phoneNormalizeOpen = false
   let phoneMessage = ''
   let checkOpen = false
@@ -116,6 +120,8 @@
     duplicateGroupsCount = 0
     removeFieldsOpen = false
     vendorFieldsOpen = false
+    vendorConvertOpen = false
+    vendorConvertMessage = ''
     phoneNormalizeOpen = false
     phoneMessage = ''
     checkOpen = false
@@ -278,6 +284,25 @@
     vendorFieldsOpen = false
   }
 
+  function openVendorConvert() {
+    uidMenuOpen = false
+    vendorConvertOpen = true
+  }
+
+  function applyVendorConvert(options) {
+    const counts = convertVendorFieldsForContacts(
+      file.id,
+      options.contactIds,
+      options.ruleIds,
+      options.removeOriginals
+    )
+    vendorConvertOpen = false
+    vendorConvertMessage =
+      counts.total > 0
+        ? `Converted ${counts.total} vendor field${counts.total === 1 ? '' : 's'} in ${counts.contacts} contact${counts.contacts === 1 ? '' : 's'}. Export the file to save the change.`
+        : 'No vendor fields were converted.'
+  }
+
   function openPhoneNormalize() {
     uidMenuOpen = false
     phoneNormalizeOpen = true
@@ -421,6 +446,9 @@
           <button class="menu-item" role="menuitem" on:click={openVendorFields}>
             Vendor fields…
           </button>
+          <button class="menu-item" role="menuitem" on:click={openVendorConvert}>
+            Convert vendor fields…
+          </button>
           <button class="menu-item" role="menuitem" on:click={openPhoneNormalize}>
             Normalize phone numbers…
           </button>
@@ -445,6 +473,10 @@
 
   {#if phoneMessage}
     <div class="uid-message" role="status">{phoneMessage}</div>
+  {/if}
+
+  {#if vendorConvertMessage}
+    <div class="uid-message" role="status">{vendorConvertMessage}</div>
   {/if}
 
   {#if sel.size > 0}
@@ -540,6 +572,15 @@
       selectedContacts={selectedFileContacts}
       onApply={applyVendorFields}
       onCancel={() => (vendorFieldsOpen = false)}
+    />
+  {/if}
+
+  {#if vendorConvertOpen}
+    <VendorConvertModal
+      fileContacts={file.contacts}
+      selectedContacts={selectedFileContacts}
+      onApply={applyVendorConvert}
+      onCancel={() => (vendorConvertOpen = false)}
     />
   {/if}
 

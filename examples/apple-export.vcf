@@ -1,0 +1,54 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Alice Apple
+N:Apple;Alice;;;
+item1.TEL:+1 555 0100
+item1.X-ABLabel:_$!<Mobile>!$_
+item2.TEL:+1 555 0101
+item2.X-ABLabel:Mother
+item3.EMAIL:alice@example.com
+item3.X-ABLabel:_$!<Work>!$_
+item4.URL:https://example.com/alice
+item4.X-ABLabel:_$!<HomePage>!$_
+odd1.TEL:+1 555 0102
+odd1.X-ABLabel:;"
+item6.TEL:+1 555 0103
+item6.X-ABLabel:_$!<母亲>!$_
+odd2.TEL:+1 555 0104
+odd2.X-ABLabel:My "Best"; Friend: Mom,
+BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15
+item8.X-ABDATE:2019-06-01
+item8.X-ABLabel:_$!<Anniversary>!$_
+item9.X-ABDATE:2020-07-02
+item9.X-ABLabel:First met
+X-ABUID:apple-card-1
+X-APPLE-ABUID:apple-card-1
+X-SOCIALPROFILE;TYPE=twitter:https://twitter.com/alice
+X-ABRELATEDNAMES:Bob Apple
+X-PHONETIC-FIRST-NAME:Alice
+X-ABADR:US
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Bob Years
+N:Years;Bob;;;
+BDAY:1990-01-01
+BDAY;X-APPLE-OMIT-YEAR=1604:1991-02-02
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Carol Anniversary
+N:Anniversary;Carol;;;
+ANNIVERSARY:2001-02-03
+item1.X-ABDATE:2001-02-03
+item1.X-ABLabel:_$!<Anniversary>!$_
+item2.X-ABDATE:2005-05-06
+item2.X-ABLabel:_$!<Anniversary>!$_
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Proto Person
+N:Person;Proto;;;
+__proto__.TEL:+1 555 0199
+__proto__.X-ABLabel:_$!<Mobile>!$_
+END:VCARD

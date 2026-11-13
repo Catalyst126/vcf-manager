@@ -151,6 +151,12 @@ src/
                        A Map is used for every content-keyed structure, so a
                        property named __proto__ is ordinary data. Raw line
                        splitting comes from the parser helpers.
+    vendor-convert.js Pure Apple vendor-field -> standard field conversion:
+                       X-ABLabel -> TYPE, 1604 birthday -> no year, Anniversary
+                       X-ABDATE -> ANNIVERSARY, plus preview/skip/no-equivalent
+                       reporting. Works on copies; raw syntax stays in the
+                       parser/writer. Every content-keyed structure is a Map
+                       or Set.
     phone-normalize.js  Pure phone cleanup/conversion: separator cleaning,
                        trunk-prefix -> +code conversion, NANP rules, extension/
                        pause/service/short-number skip rules, and the
@@ -205,6 +211,10 @@ src/
                         vendor with line/contact counts and samples, unticked
                         by default, selected/all scope, optional unused-prefix
                         removal, and one confirmed store call.
+    VendorConvertModal.svelte  Vendor-conversion window: selected/all scope, one
+                        checkbox per rule with its counts, before/after preview,
+                        skipped groups, no-equivalent list, and one confirmed
+                        store call. Presentation only.
     PhoneNormalizeModal.svelte  Bulk phone window: selected/all scope, separator
                         cleaning and/or +country conversion, filtered country
                         picker, before/after preview, skipped groups, and one
@@ -408,6 +418,54 @@ name, phone, email, address, URL, UID, CATEGORIES, BDAY, or PHOTO line.
 `VendorCleanupModal.svelte` and `FilePanel.svelte` are presentation only. All
 checkboxes start unticked and Apply is disabled until something is selected.
 
+## Vendor conversion (`vendor-convert.js`)
+
+This is the inverse of cleanup: keep the data, but write it in a form other
+software understands. Only mappings that are certain are applied; everything
+else is reported and left untouched. Rules are `{ id, title, description,
+needs40 }`, and only the anniversary rule is marked `needs40`.
+
+- **labels** — a modeled phone/email/URL/address item with a label becomes a
+  standard `TYPE`. Apple built-ins map `Mobile -> CELL`, `Home -> HOME`,
+  `Work -> WORK`; `Other` and `HomePage` have no standard equivalent and are
+  skipped. Any other label (built-in or custom) becomes `TYPE=X-<label>` after
+  removing control characters, `"`, `;`, `:`, and `,`, turning whitespace runs
+  into one hyphen, trimming edge hyphens, and capping at 40 code points. An
+  empty result is skipped. An existing `TYPE` is preserved, and the new token
+  is not added when the same token is already present (case-insensitive).
+- **birthday-year** — only `BDAY` lines that carry
+  `X-APPLE-OMIT-YEAR=1604` **and** a value whose year is 1604 are rewritten to
+  the no-year form (`--MM-DD`). The parameter is kept by default; remove mode
+  drops it. Other years, missing parameters, and dates that have no accepted
+  form are left alone.
+- **anniversary** — a grouped `X-ABDATE` whose `X-ABLabel` is
+  `_$!<Anniversary>!$_` becomes `ANNIVERSARY`. It is written only when the
+  contact has no `ANNIVERSARY`; an existing equal value is skipped silently
+  (that is what a second run sees), and an existing different value is
+  reported as `target already set`. Other `X-ABDATE` labels are untouched.
+- Keep mode (the default) leaves every original vendor line in place. Remove
+  mode deletes only the lines that were actually converted, including the
+  `X-ABLabel` sibling of a converted `X-ABDATE`; skipped lines are never
+  removed. Both modes are idempotent.
+- `scanConversions(contacts, ruleIds)` returns per-rule `{ count, contacts }`,
+  the selected-rule `total`/`contacts`, at most 100 before/after preview rows,
+  skipped groups (reason, count, up to three examples), and a sorted
+  no-equivalent list built from `scanVendorFields`. `X-ABLABEL`, `X-ABDATE`,
+  and the group-prefix entry are not repeated there. `convertVendorFields`
+  returns new contacts (input objects are never mutated) and per-rule counts.
+- The writer is unchanged except that custom `X-` type tokens keep their case
+  (`TYPE=X-Mother`). A converted field is written with its `TYPE`; the group
+  prefix and `X-ABLabel` are written only while the label itself is kept, so a
+  label can never attach to the wrong field after a merge.
+- `convertVendorFieldsForContacts(fileId, contactIds|null, ruleIds,
+  removeOriginals)` is the store adapter: one atomic `files.update`, only
+  changed contacts replaced and marked `edited`, the original `raw` snapshot
+  untouched, the revision bumped once, and one undo step. No-op calls (unknown
+  file, empty scope, no rules, nothing changed) create no step.
+- `VendorConvertModal.svelte` is presentation only. All rules start ticked,
+  Apply is disabled when the preview total is zero, and the dialog ends with
+  **The result is not tested on any device.**
+
 ## Phone normalization (`phone-normalize.js`)
 
 Exports often mix `0123 456 789`, `(555) 123-4567`, `0044 …`, and `+44 …`. The
@@ -458,7 +516,7 @@ always go through one of these functions:
 `setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
 `batchRemove` · `batchSetField` · `setGroupsForSelected` ·
 `addGroupToUngrouped` · `removeMediaFields` · `removeVendorFieldsForContacts` ·
-`normalizePhonesForContacts` ·
+`convertVendorFieldsForContacts` · `normalizePhonesForContacts` ·
 `toggleSelect` ·
 `setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
 `mergeContacts` · `removeDuplicateCopies` · `mergeDuplicateGroups` ·
@@ -487,6 +545,12 @@ and records no history.
 follows the same pattern for vendor cleanup. It applies field removal first
 and unused-prefix removal second inside the same update, so one Apply is one
 undo step. An empty selection with the prefix option off is a no-op.
+
+`convertVendorFieldsForContacts(fileId, contactIds|null, ruleIds,
+removeOriginals)` follows the same pattern for vendor conversion. It computes
+the whole result first and only replaces contacts whose object actually
+changed, so a second run with the same options is a true no-op and adds no
+undo step. The pre-edit `raw` snapshot is never rewritten.
 
 `normalizePhonesForContacts(fileId, contactIds, options)` follows it for phone
 normalization. It changes only `tel[].value`, preserves type labels and order,

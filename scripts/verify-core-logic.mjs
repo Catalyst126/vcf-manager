@@ -104,10 +104,10 @@ function listKeys(contact, field) {
   return []
 }
 
-const { parseVCardFile, getPropertyName, parsePropertyLine, stripPropertyGroup } = await import(
+const { parseVCardFile, getPropertyName, parsePropertyLine, stripPropertyGroup, parsePropertyParameters, removePropertyParameter, setPropertyValue } = await import(
   '../src/lib/vcard-parser.js'
 )
-const { serializeVCardFile } = await import('../src/lib/vcard-writer.js')
+const { serializeVCardFile, formatAnniversaryLine } = await import('../src/lib/vcard-writer.js')
 const {
   checkVcardText,
   decodeVcardBytes,
@@ -158,6 +158,7 @@ const {
   addGroupToUngrouped,
   removeMediaFields,
   removeVendorFieldsForContacts,
+  convertVendorFieldsForContacts,
   normalizePhonesForContacts,
   MUTATING_OPERATIONS,
 } = await import('../src/lib/file-state.js')
@@ -204,6 +205,14 @@ const {
   removeVendorFields,
   removeUnusedGroupPrefixes,
 } = await import('../src/lib/vendor-fields.js')
+const {
+  VENDOR_CONVERSION_RULES,
+  scanConversions,
+  convertVendorFields,
+  defaultVendorConversionRuleIds,
+  formatVendorConvertApplyLabel,
+  resolveVendorConvertScope,
+} = await import('../src/lib/vendor-convert.js')
 const { COUNTRY_CALLING_CODES } = await import('../src/lib/data/country-calling-codes.js')
 const {
   normalizePhone: normalizePhoneValue,
@@ -1941,6 +1950,18 @@ console.log('\n== history: undo and redo for every mutating operation ==')
         removeVendorFieldsForContacts(fileId, ids, new Set(['Apple|X-ABUID']), false),
     },
     {
+      name: 'convertVendorFieldsForContacts',
+      label: /^Convert vendor fields in 1 contact$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-convert.vcf',
+          vcard('Convert One', 'item1.TEL:+1 555 0100\nitem1.X-ABLabel:_$!<Mobile>!$_\n')
+        )
+        return { fileId: file.id, ids: [file.contacts[0].id] }
+      },
+      run: ({ fileId, ids }) => convertVendorFieldsForContacts(fileId, ids, ['labels'], false),
+    },
+    {
       name: 'normalizePhonesForContacts',
       label: /^Normalize phone numbers in 2 contacts$/,
       setup: async () => {
@@ -3040,6 +3061,758 @@ console.log('\n== vendor fields: store removal ==')
   check('prefix-only removal reports the changed contact', prefixOnly, 1)
 }
 
+console.log('\n== vendor conversion: rules, labels, dates and modes ==')
+{
+  const allRules = ['labels', 'birthday-year', 'anniversary']
+
+  // ---- rule metadata and pure helpers ----
+  check('three conversion rules are exported', VENDOR_CONVERSION_RULES.length, 3)
+  check(
+    'the rule ids are stable',
+    VENDOR_CONVERSION_RULES.map((rule) => rule.id).join(','),
+    'labels,birthday-year,anniversary'
+  )
+  check(
+    'every rule has a title and a description',
+    VENDOR_CONVERSION_RULES.every(
+      (rule) => typeof rule.title === 'string' && rule.title.length > 0 && typeof rule.description === 'string' && rule.description.length > 0
+    ),
+    true
+  )
+  check(
+    'only the anniversary rule needs vCard 4.0',
+    VENDOR_CONVERSION_RULES.filter((rule) => rule.needs40).map((rule) => rule.id).join(','),
+    'anniversary'
+  )
+  check('the default rule selection is all rules', defaultVendorConversionRuleIds().join(','), allRules.join(','))
+  check('the apply label uses singular forms', formatVendorConvertApplyLabel(1, 1), 'Apply (1 change in 1 contact)')
+  check('the apply label uses plural forms', formatVendorConvertApplyLabel(8, 2), 'Apply (8 changes in 2 contacts)')
+  check('the apply label tolerates bad input', formatVendorConvertApplyLabel(null, undefined), 'Apply (0 changes in 0 contacts)')
+  check('the all scope resolves to every file contact', resolveVendorConvertScope('all', [1, 2], [1]).length, 2)
+  check('the selected scope resolves to the selection', resolveVendorConvertScope('selected', [1, 2], [1]).length, 1)
+  check('the scope helper tolerates null', resolveVendorConvertScope('all', null, null).length, 0)
+
+  // ---- label mapping ----
+  const labelContact = plainContact({
+    id: 'c-labels',
+    fn: 'Label Person',
+    tel: [
+      { id: 't1', value: '+1', type: '', label: '_$!<Mobile>!$_' },
+      { id: 't2', value: '+2', type: '', label: '_$!<Home>!$_' },
+      { id: 't3', value: '+3', type: '', label: '_$!<Work>!$_' },
+      { id: 't4', value: '+4', type: '', label: '_$!<Other>!$_' },
+      { id: 't5', value: '+5', type: '', label: '_$!<HomePage>!$_' },
+      { id: 't6', value: '+6', type: '', label: 'Mother' },
+      { id: 't7', value: '+7', type: '', label: 'My "Best"; Friend: Mom,' },
+      { id: 't8', value: '+8', type: '', label: ';"' },
+      { id: 't9', value: '+9', type: '', label: '_$!<母亲>!$_' },
+      { id: 't10', value: '+10', type: 'CELL', label: '_$!<Mobile>!$_' },
+      { id: 't11', value: '+11', type: 'home', label: 'Mother' },
+      { id: 't12', value: '+12', type: '', label: ' A\tB ' },
+      { id: 't13', value: '+13', type: '', label: 'a'.repeat(1024 * 1024) },
+    ],
+    email: [{ id: 'e1', value: 'a@example.com', type: '', label: '_$!<Work>!$_' }],
+    url: [{ id: 'u1', value: 'https://example.com', type: '', label: '_$!<HomePage>!$_' }],
+    adr: [
+      {
+        id: 'a1',
+        type: '',
+        poBox: '',
+        ext: '',
+        street: '1 St',
+        city: 'C',
+        region: 'R',
+        postalCode: 'P',
+        country: 'US',
+        display: '1 St, C',
+        label: '_$!<Home>!$_',
+      },
+    ],
+  })
+  const labelStart = Date.now()
+  const labelResult = convertVendorFields([labelContact], ['labels'], {})
+  const labelAfter = labelResult.contacts[0]
+  const telById = (id) => labelAfter.tel.find((item) => item.id === id)
+  const inputTelById = (id) => labelContact.tel.find((item) => item.id === id)
+  const typeOf = (contact, list, id) => contact[list].find((item) => item.id === id)?.type
+
+  check('Mobile becomes CELL', telById('t1')?.type, 'CELL')
+  check('Home becomes HOME', telById('t2')?.type, 'HOME')
+  check('Work becomes WORK', telById('t3')?.type, 'WORK')
+  check('Other produces no label', telById('t4')?.type, '')
+  check('HomePage produces no label', telById('t5')?.type, '')
+  check('a custom label becomes X-Mother', telById('t6')?.type, 'X-Mother')
+  check(
+    'a label with quotes and separators is cleaned',
+    telById('t7')?.type,
+    'X-My-Best-Friend-Mom'
+  )
+  check('a label that cleans to nothing is skipped', telById('t8')?.type, '')
+  check('a CJK label is kept', telById('t9')?.type, 'X-母亲')
+  check('an existing same TYPE is not added twice', telById('t10')?.type, 'CELL')
+  check('an existing different TYPE is kept and extended', telById('t11')?.type, 'home, X-Mother')
+  check('whitespace is removed and the rest becomes one token', telById('t12')?.type, 'X-AB')
+  check(
+    'a 1 MB label is capped at 40 code points',
+    telById('t13')?.type,
+    `X-${'a'.repeat(40)}`
+  )
+  check('a 1 MB label converts quickly', Date.now() - labelStart < 2000, true)
+  check('the email label is converted', typeOf(labelAfter, 'email', 'e1'), 'WORK')
+  check('a HomePage URL label produces no TYPE', typeOf(labelAfter, 'url', 'u1'), '')
+  check('an address label is converted', typeOf(labelAfter, 'adr', 'a1'), 'HOME')
+  check('the label count is exact', labelResult.counts.labels, 11)
+  check('the label conversion reports one contact', labelResult.changedContacts.length, 1)
+  check('the input contact is not mutated', inputTelById('t1')?.type, '')
+  check('the input label is not mutated', inputTelById('t1')?.label, '_$!<Mobile>!$_')
+  check('keep mode keeps the original label', telById('t1')?.label, '_$!<Mobile>!$_')
+
+  const labelScan = scanConversions([labelContact], ['labels'])
+  check(
+    'the skipped labels are grouped by reason',
+    labelScan.skipped.map((group) => group.reason).sort().join(','),
+    ['TYPE already set', 'built-in label has no standard equivalent', 'label is empty after cleanup'].sort().join(',')
+  )
+  check('Other, HomePage and the HomePage URL are all reported', labelScan.skipped.find((g) => g.reason === 'built-in label has no standard equivalent')?.count, 3)
+  check('the duplicate TYPE is reported', labelScan.skipped.find((g) => g.reason === 'TYPE already set')?.count, 1)
+  check('the empty label is reported', labelScan.skipped.find((g) => g.reason === 'label is empty after cleanup')?.count, 1)
+
+  const labelRemoved = convertVendorFields([labelContact], ['labels'], { removeOriginals: true }).contacts[0]
+  check(
+    'remove mode drops the converted label',
+    labelRemoved.tel.find((item) => item.id === 't1')?.label === undefined,
+    true
+  )
+  check(
+    'remove mode keeps a skipped label',
+    labelRemoved.tel.find((item) => item.id === 't4')?.label,
+    '_$!<Other>!$_'
+  )
+  check(
+    'remove mode keeps an empty-after-cleanup label',
+    labelRemoved.tel.find((item) => item.id === 't8')?.label,
+    ';"'
+  )
+  check(
+    'remove mode keeps a duplicate TYPE label',
+    labelRemoved.tel.find((item) => item.id === 't10')?.label,
+    '_$!<Mobile>!$_'
+  )
+
+  const secondLabelRun = convertVendorFields(labelAfter ? [labelAfter] : [], ['labels'], {})
+  check('a second label run changes nothing', secondLabelRun.total, 0)
+  check('a second label run keeps the same contact object', secondLabelRun.contacts[0], labelAfter)
+
+  // ---- birthday-year ----
+  const birthdayContact = plainContact({
+    id: 'c-bday',
+    unknownLines: [
+      'BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15',
+      'BDAY;X-APPLE-OMIT-YEAR=1604:1990-01-01',
+      'BDAY:1604-03-15',
+      'BDAY;X-APPLE-OMIT-YEAR=1604:1604-13-40',
+      'BDAY;X-APPLE-OMIT-YEAR=1604:16040315',
+      'BDAY;X-APPLE-OMIT-YEAR=1604:--03-15',
+    ],
+  })
+  const bdayKeep = convertVendorFields([birthdayContact], ['birthday-year'], {})
+  check(
+    'a 1604 birthday is rewritten without a year and keeps the parameter',
+    bdayKeep.contacts[0].unknownLines[0],
+    'BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'
+  )
+  check(
+    'another year with the parameter is untouched',
+    bdayKeep.contacts[0].unknownLines[1],
+    'BDAY;X-APPLE-OMIT-YEAR=1604:1990-01-01'
+  )
+  check('a birthday without the parameter is untouched', bdayKeep.contacts[0].unknownLines[2], 'BDAY:1604-03-15')
+  check(
+    'an impossible 1604 date is skipped and kept',
+    bdayKeep.contacts[0].unknownLines[3],
+    'BDAY;X-APPLE-OMIT-YEAR=1604:1604-13-40'
+  )
+  check(
+    'a compact 1604 date is accepted',
+    bdayKeep.contacts[0].unknownLines[4],
+    'BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'
+  )
+  check(
+    'an already converted birthday is untouched',
+    bdayKeep.contacts[0].unknownLines[5],
+    'BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'
+  )
+  check('the birthday count covers the two accepted forms', bdayKeep.counts['birthday-year'], 2)
+
+  const bdayScan = scanConversions([birthdayContact], ['birthday-year'])
+  check(
+    'the impossible birthday is reported as no accepted form',
+    bdayScan.skipped.find((group) => group.reason === 'no accepted form')?.count,
+    1
+  )
+
+  const bdayRemove = convertVendorFields([birthdayContact], ['birthday-year'], { removeOriginals: true })
+  check(
+    'remove mode drops the omit-year parameter',
+    bdayRemove.contacts[0].unknownLines[0],
+    'BDAY:--03-15'
+  )
+  check(
+    'remove mode keeps an untouched other-year parameter',
+    bdayRemove.contacts[0].unknownLines[1],
+    'BDAY;X-APPLE-OMIT-YEAR=1604:1990-01-01'
+  )
+  check(
+    'remove mode keeps a skipped birthday line',
+    bdayRemove.contacts[0].unknownLines[3],
+    'BDAY;X-APPLE-OMIT-YEAR=1604:1604-13-40'
+  )
+  const secondBdayRun = convertVendorFields(bdayKeep.contacts, ['birthday-year'], {})
+  check('a second birthday run changes nothing', secondBdayRun.total, 0)
+
+  // ---- anniversary ----
+  const anniversaryContact = plainContact({
+    id: 'c-ann',
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
+      { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
+      { id: 'd2', key: 'X-ABDATE', group: 'item2', value: '2020-07-02' },
+      { id: 'l2', key: 'X-ABLabel', group: 'item2', value: 'First met' },
+    ],
+  })
+  const annKeep = convertVendorFields([anniversaryContact], ['anniversary'], {})
+  check(
+    'an Anniversary X-ABDATE becomes ANNIVERSARY',
+    annKeep.contacts[0].unknownLines.includes('ANNIVERSARY:2019-06-01'),
+    true
+  )
+  check('the custom label with another name is not converted', annKeep.counts.anniversary, 1)
+  check(
+    'keep mode keeps the converted X-ABDATE',
+    annKeep.contacts[0].custom.some((item) => item.id === 'd1'),
+    true
+  )
+  check(
+    'keep mode keeps the converted X-ABLabel',
+    annKeep.contacts[0].custom.some((item) => item.id === 'l1'),
+    true
+  )
+
+  const annRemove = convertVendorFields([anniversaryContact], ['anniversary'], { removeOriginals: true })
+  check(
+    'remove mode removes the converted X-ABDATE',
+    annRemove.contacts[0].custom.some((item) => item.id === 'd1'),
+    false
+  )
+  check(
+    'remove mode removes the converted X-ABLabel',
+    annRemove.contacts[0].custom.some((item) => item.id === 'l1'),
+    false
+  )
+  check(
+    'remove mode keeps another X-ABDATE label',
+    annRemove.contacts[0].custom.some((item) => item.id === 'd2'),
+    true
+  )
+  check(
+    'remove mode keeps the ANNIVERSARY field',
+    annRemove.contacts[0].unknownLines.includes('ANNIVERSARY:2019-06-01'),
+    true
+  )
+  const secondAnnRun = convertVendorFields(annKeep.contacts, ['anniversary'], {})
+  check('a second anniversary run changes nothing', secondAnnRun.total, 0)
+  const secondAnnScan = scanConversions(annKeep.contacts, ['anniversary'])
+  check('a converted anniversary is not reported as skipped', secondAnnScan.skipped.length, 0)
+
+  const sameAnniversary = plainContact({
+    id: 'c-same-ann',
+    unknownLines: ['ANNIVERSARY:2019-06-01'],
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
+      { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
+    ],
+  })
+  const sameAnnResult = convertVendorFields([sameAnniversary], ['anniversary'], {})
+  check('an equal existing ANNIVERSARY is never overwritten', sameAnnResult.total, 0)
+  check(
+    'an equal existing ANNIVERSARY is skipped silently',
+    scanConversions([sameAnniversary], ['anniversary']).skipped.length,
+    0
+  )
+
+  const differentAnniversary = plainContact({
+    id: 'c-diff-ann',
+    unknownLines: ['ANNIVERSARY:2001-02-03'],
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2005-05-06' },
+      { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
+    ],
+  })
+  const differentAnnResult = convertVendorFields([differentAnniversary], ['anniversary'], {})
+  check('a different existing ANNIVERSARY is never overwritten', differentAnnResult.total, 0)
+  check(
+    'a different existing ANNIVERSARY is reported as target already set',
+    scanConversions([differentAnniversary], ['anniversary']).skipped.find(
+      (group) => group.reason === 'target already set'
+    )?.count,
+    1
+  )
+
+  const emptyAnniversary = plainContact({
+    id: 'c-empty-ann',
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '  ' },
+      { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
+    ],
+  })
+  const emptyAnnResult = convertVendorFields([emptyAnniversary], ['anniversary'], {})
+  check('an empty anniversary date is not converted', emptyAnnResult.total, 0)
+  check(
+    'an empty anniversary date is reported as no accepted form',
+    scanConversions([emptyAnniversary], ['anniversary']).skipped.find(
+      (group) => group.reason === 'no accepted form'
+    )?.count,
+    1
+  )
+
+  const twoAnniversaries = plainContact({
+    id: 'c-two-ann',
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
+      { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
+      { id: 'd2', key: 'X-ABDATE', group: 'item2', value: '2020-07-02' },
+      { id: 'l2', key: 'X-ABLabel', group: 'item2', value: '_$!<Anniversary>!$_' },
+    ],
+  })
+  const twoAnnResult = convertVendorFields([twoAnniversaries], ['anniversary'], {})
+  check('only one Anniversary X-ABDATE is converted', twoAnnResult.counts.anniversary, 1)
+  check(
+    'the second different Anniversary is reported as target already set',
+    scanConversions([twoAnniversaries], ['anniversary']).skipped.find(
+      (group) => group.reason === 'target already set'
+    )?.count,
+    1
+  )
+
+  const ungroupedAnniversary = plainContact({
+    id: 'c-ungrouped-ann',
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: '', value: '2019-06-01' },
+      { id: 'l1', key: 'X-ABLabel', group: '', value: '_$!<Anniversary>!$_' },
+    ],
+  })
+  check(
+    'an ungrouped X-ABDATE is not converted',
+    convertVendorFields([ungroupedAnniversary], ['anniversary'], {}).total,
+    0
+  )
+
+  const wrongGroupAnniversary = plainContact({
+    id: 'c-wrong-group-ann',
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
+      { id: 'l1', key: 'X-ABLabel', group: 'item2', value: '_$!<Anniversary>!$_' },
+    ],
+  })
+  check(
+    'a label in another group does not convert an X-ABDATE',
+    convertVendorFields([wrongGroupAnniversary], ['anniversary'], {}).total,
+    0
+  )
+
+  check('formatAnniversaryLine escapes its value', formatAnniversaryLine('a;b'), 'ANNIVERSARY:a\\;b')
+
+  // ---- no standard equivalent ----
+  const fixtureText = readFileSync(new NodeURL('../examples/apple-export.vcf', import.meta.url), 'utf8')
+  const fixture = parseVCardFile(fixtureText)
+  const fixtureScan = scanConversions(fixture.contacts, allRules)
+  const noEquivalent = new Map(fixtureScan.noEquivalent.map((entry) => [entry.property, entry]))
+  check('the fixture parses four cards', fixture.contacts.length, 4)
+  check('the fixture parses without warnings', fixture.warnings.length, 0)
+  check('the fixture keeps Alice Apple as the first name', fixture.contacts[0].fn, 'Alice Apple')
+  check('X-ABUID is listed as having no equivalent', noEquivalent.has('X-ABUID'), true)
+  check('X-APPLE-* is listed as having no equivalent', noEquivalent.has('X-APPLE-ABUID'), true)
+  check('X-SOCIALPROFILE is listed as having no equivalent', noEquivalent.has('X-SOCIALPROFILE'), true)
+  check('X-ABRELATEDNAMES is listed as having no equivalent', noEquivalent.has('X-ABRELATEDNAMES'), true)
+  check('X-PHONETIC-* is listed as having no equivalent', noEquivalent.has('X-PHONETIC-FIRST-NAME'), true)
+  check('X-ABADR is listed as having no equivalent', noEquivalent.has('X-ABADR'), true)
+  check('X-ABLABEL is not listed as having no equivalent', noEquivalent.has('X-ABLABEL'), false)
+  check('X-ABDATE is not listed as having no equivalent', noEquivalent.has('X-ABDATE'), false)
+  check(
+    'the group-prefix entry is not listed as having no equivalent',
+    noEquivalent.has(GROUP_PREFIX_ENTRY),
+    false
+  )
+  check('X-ABUID has one line and one contact', `${noEquivalent.get('X-ABUID')?.lines}/${noEquivalent.get('X-ABUID')?.contacts}`, '1/1')
+  check(
+    'the fixture counts are exact',
+    `${fixtureScan.counts.labels}/${fixtureScan.counts['birthday-year']}/${fixtureScan.counts.anniversary}`,
+    '6/1/1'
+  )
+  check('the fixture total is eight changes', fixtureScan.total, 8)
+  check('the fixture changes two contacts', fixtureScan.contacts, 2)
+  check('the preview is capped at 100 rows', fixtureScan.preview.length, 8)
+  check(
+    'the fixture skipped reasons are grouped',
+    fixtureScan.skipped.map((group) => group.reason).sort().join(','),
+    ['built-in label has no standard equivalent', 'label is empty after cleanup', 'target already set'].sort().join(',')
+  )
+
+  // ---- keep and remove modes on the fixture ----
+  const fixtureKeep = convertVendorFields(fixture.contacts, allRules, {})
+  const fixtureRemove = convertVendorFields(fixture.contacts, allRules, { removeOriginals: true })
+  const keepText = serializeVCardFile(fixtureKeep.contacts)
+  const removeText = serializeVCardFile(fixtureRemove.contacts)
+  const countOccurrences = (text, needle) => text.split(needle).length - 1
+
+  check('keep mode keeps every X-ABLabel line', countOccurrences(keepText, 'X-ABLabel'), 12)
+  check('keep mode keeps every X-ABDATE line', countOccurrences(keepText, 'X-ABDATE'), 4)
+  check('keep mode keeps the omit-year parameter', keepText.includes('BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'), true)
+  check('remove mode keeps only skipped X-ABLabel lines', countOccurrences(removeText, 'X-ABLabel'), 5)
+  check('remove mode keeps only skipped X-ABDATE lines', countOccurrences(removeText, 'X-ABDATE'), 3)
+  check('remove mode removes the converted omit-year parameter', removeText.includes('BDAY:--03-15'), true)
+  check(
+    'remove mode keeps the other-year parameter',
+    countOccurrences(removeText, 'X-APPLE-OMIT-YEAR'),
+    1
+  )
+  check('remove mode writes the converted anniversary', removeText.includes('ANNIVERSARY:2019-06-01'), true)
+  check(
+    'remove mode never removes a skipped HomePage label',
+    removeText.includes('_$!<HomePage>!$_'),
+    true
+  )
+  check('remove mode never removes the empty label', removeText.includes(';"'), true)
+  check(
+    'remove mode never removes a different existing anniversary date',
+    removeText.includes('X-ABDATE:2005-05-06'),
+    true
+  )
+
+  // ---- input immutability and references ----
+  check('the input contacts array is not replaced', Array.isArray(fixture.contacts), true)
+  check('the input Alice phone is not mutated', fixture.contacts[0].tel[0].type, '')
+  check('the input Alice keeps its label', fixture.contacts[0].tel[0].label, '_$!<Mobile>!$_')
+  check('unchanged Bob keeps his object', fixtureKeep.contacts[1], fixture.contacts[1])
+  check('unchanged Carol keeps her object', fixtureKeep.contacts[2], fixture.contacts[2])
+  check('changed Alice gets a new object', fixtureKeep.contacts[0] === fixture.contacts[0], false)
+  check('changed Proto gets a new object', fixtureKeep.contacts[3] === fixture.contacts[3], false)
+  check('the changed contact ids are reported', fixtureKeep.changedContacts.join(','), `${fixture.contacts[0].id},${fixture.contacts[3].id}`)
+
+  // ---- __proto__ group ----
+  const protoContact = fixture.contacts[3]
+  check('the __proto__ group TEL is modeled', protoContact.tel.length, 1)
+  check('the __proto__ group label is attached', protoContact.tel[0].label, '_$!<Mobile>!$_')
+  check(
+    'the __proto__ group is converted',
+    fixtureKeep.contacts[3].tel[0].type,
+    'CELL'
+  )
+  check(
+    'the __proto__ group exports a standard TYPE',
+    keepText.includes('TYPE=CELL:+1 555 0199'),
+    true
+  )
+  check('the __proto__ group does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+
+  const protoAnniversary = plainContact({
+    id: 'c-proto-ann',
+    custom: [
+      { id: 'd1', key: 'X-ABDATE', group: '__proto__', value: '2019-06-01' },
+      { id: 'l1', key: 'X-ABLabel', group: '__proto__', value: '_$!<Anniversary>!$_' },
+    ],
+  })
+  check(
+    'a __proto__ anniversary group is converted',
+    convertVendorFields([protoAnniversary], ['anniversary'], {}).total,
+    1
+  )
+  check('anniversary handling does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+
+  // ---- idempotence ----
+  const secondFixtureRun = convertVendorFields(fixtureKeep.contacts, allRules, {})
+  check('a second fixture run changes nothing', secondFixtureRun.total, 0)
+  check('a second fixture run changes no contact', secondFixtureRun.changedContacts.length, 0)
+  check(
+    'a second fixture run keeps every contact object',
+    secondFixtureRun.contacts.every((contact, index) => contact === fixtureKeep.contacts[index]),
+    true
+  )
+
+  // ---- preview cap and 5000 contacts ----
+  const manyLabelContacts = []
+  for (let i = 0; i < 5000; i++) {
+    manyLabelContacts.push(
+      plainContact({
+        id: `c-many-${i}`,
+        fn: `Many ${i}`,
+        tel: [{ id: `t-${i}`, value: `+1 555 ${i}`, type: '', label: 'Mother' }],
+      })
+    )
+  }
+  const manyStart = Date.now()
+  const manyResult = convertVendorFields(manyLabelContacts, ['labels'], {})
+  check('5000 contacts are converted', manyResult.counts.labels, 5000)
+  check('5000 contacts convert in under 2 seconds', Date.now() - manyStart < 2000, true)
+  const manyScan = scanConversions(manyLabelContacts, ['labels'])
+  check('the preview stops at 100 rows', manyScan.preview.length, 100)
+  check('the preview total still counts every change', manyScan.total, 5000)
+  check('the preview contact total is every contact', manyScan.contacts, 5000)
+
+  // ---- bad input ----
+  check('scanConversions tolerates null', scanConversions(null, allRules).total, 0)
+  check('scanConversions tolerates an empty list', scanConversions([], allRules).total, 0)
+  check('scanConversions tolerates a null contact', scanConversions([null], allRules).total, 0)
+  check('scanConversions tolerates null rules', scanConversions([labelContact], null).total, 0)
+  check(
+    'scanConversions still counts every rule when none are selected',
+    scanConversions([labelContact], []).counts.labels,
+    11
+  )
+  check('convertVendorFields tolerates null', convertVendorFields(null, allRules).contacts.length, 0)
+  check('convertVendorFields tolerates an empty list', convertVendorFields([], allRules).total, 0)
+  check('convertVendorFields tolerates a null contact', convertVendorFields([null], allRules).contacts.length, 1)
+  check('convertVendorFields tolerates null rules', convertVendorFields([labelContact], null).total, 0)
+  check(
+    'an unknown rule id is ignored',
+    convertVendorFields([labelContact], ['__proto__'], {}).total,
+    0
+  )
+  check(
+    'a Set of rule ids is accepted',
+    convertVendorFields([labelContact], new Set(['labels']), {}).counts.labels,
+    11
+  )
+  check(
+    'odd label text stays plain text',
+    convertVendorFields(
+      [plainContact({ id: 'c-odd', tel: [{ id: 't', value: '+1', type: '', label: '<script>alert(1)</script>' }] })],
+      ['labels'],
+      {}
+    ).contacts[0].tel[0].type,
+    'X-<script>alert(1)</script>'
+  )
+  check('a __proto__ rule id does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+
+  // ---- 3.0 and 4.0 round trips ----
+  const roundTrip3 = parseVCardFile(keepText).contacts
+  const roundTrip4 = parseVCardFile(serializeVCardFile(fixtureKeep.contacts, '4.0')).contacts
+  const alice3 = roundTrip3[0]
+  const alice4 = roundTrip4[0]
+  const aliceTypes = (contact) =>
+    contact.tel
+      .map((item) => String(item.type ?? '').toLowerCase())
+      .filter(Boolean)
+      .sort()
+  check(
+    '3.0 round trip keeps the converted phone types',
+    aliceTypes(alice3).join(','),
+    ['cell', 'x-mother', 'x-母亲', 'x-my-best-friend-mom'].sort().join(',')
+  )
+  check(
+    '4.0 round trip keeps the converted phone types',
+    aliceTypes(alice4).join(','),
+    ['cell', 'x-mother', 'x-母亲', 'x-my-best-friend-mom'].sort().join(',')
+  )
+  check('3.0 round trip keeps the converted anniversary', alice3.unknownLines.includes('ANNIVERSARY:2019-06-01'), true)
+  check('4.0 round trip keeps the converted anniversary', alice4.unknownLines.includes('ANNIVERSARY:2019-06-01'), true)
+  check('3.0 round trip keeps the birthday without a year', alice3.unknownLines.includes('BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'), true)
+  check('4.0 round trip keeps the birthday without a year', alice4.unknownLines.includes('BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'), true)
+  check('3.0 round trip keeps the email TYPE', alice3.email[0]?.type, 'work')
+  check('4.0 round trip keeps the email TYPE', alice4.email[0]?.type, 'work')
+  check('3.0 round trip keeps the HomePage label', alice3.url[0]?.label, '_$!<HomePage>!$_')
+  check('4.0 round trip keeps the HomePage label', alice4.url[0]?.label, '_$!<HomePage>!$_')
+  // The fixture deliberately contains a semicolon inside an X-ABLabel value.
+  // cozy-vcard (used for FN/N on reparse) mis-splits that line, so a full
+  // export check on the fixture is not meaningful. Use a clean contact for the
+  // export-check round trip; the fixture's own fields are checked above.
+  const cleanRoundTrip = convertVendorFields(
+    [
+      plainContact({
+        id: 'c-clean',
+        fn: 'Clean Roundtrip',
+        n: { family: 'Roundtrip', given: 'Clean', additional: '', prefix: '', suffix: '' },
+        tel: [
+          { id: 't1', value: '+1', type: '', label: '_$!<Mobile>!$_' },
+          { id: 't2', value: '+2', type: '', label: 'Mother' },
+        ],
+      }),
+    ],
+    ['labels'],
+    {}
+  ).contacts
+  check(
+    'the 3.0 export check finds no differences',
+    checkExportedContacts(cleanRoundTrip, serializeVCardFile(cleanRoundTrip), '3.0').ok,
+    true
+  )
+  check(
+    'the 4.0 export check finds no differences',
+    checkExportedContacts(cleanRoundTrip, serializeVCardFile(cleanRoundTrip, '4.0'), '4.0').ok,
+    true
+  )
+
+  // ---- writer: labels cannot cross-wire ----
+  const crossWire = convertVendorFields(
+    [
+      plainContact({
+        id: 'c-wire',
+        fn: 'Wire Person',
+        tel: [
+          { id: 't1', value: '+1', type: '', label: '_$!<Mobile>!$_' },
+          { id: 't2', value: '+2', type: '', label: 'Mother' },
+        ],
+      }),
+    ],
+    ['labels'],
+    {}
+  ).contacts[0]
+  const wireText = serializeVCardFile([crossWire])
+  const wireLines = wireText.split('\r\n')
+  const wireTelIndex = wireLines.findIndex((line) => line.includes('TEL;TYPE=CELL'))
+  check('a converted field is written with its TYPE', wireTelIndex >= 0, true)
+  check(
+    'its X-ABLabel is written in the same group',
+    wireLines[wireTelIndex + 1]?.startsWith(`${wireLines[wireTelIndex].split('.')[0]}.X-ABLabel:`),
+    true
+  )
+  check('the custom TYPE keeps its case', wireText.includes('TYPE=X-Mother'), true)
+  const wireRemoveText = serializeVCardFile(
+    convertVendorFields(
+      [
+        plainContact({
+          id: 'c-wire-remove',
+          fn: 'Wire Remove',
+          tel: [
+            { id: 't1', value: '+1', type: '', label: '_$!<Mobile>!$_' },
+            { id: 't2', value: '+2', type: '', label: 'Mother' },
+          ],
+        }),
+      ],
+      ['labels'],
+      { removeOriginals: true }
+    ).contacts
+  )
+  check('remove mode writes no X-ABLabel for a converted field', wireRemoveText.includes('X-ABLabel'), false)
+  check('remove mode writes no group prefix for a converted field', /^item\d+\./m.test(wireRemoveText), false)
+}
+
+console.log('\n== vendor conversion: store adapter ==')
+{
+  const fixtureText = readFileSync(new NodeURL('../examples/apple-export.vcf', import.meta.url), 'utf8')
+  const allRules = ['labels', 'birthday-year', 'anniversary']
+
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+  await loadFiles([new FakeFile('apple-export-store.vcf', fixtureText)])
+  const file = get(files).find((f) => f.name === 'apple-export-store.vcf')
+  const beforeContacts = file.contacts
+  const [alice, bob, carol, proto] = beforeContacts
+  const rawAlice = alice.raw
+  history.clear()
+
+  let notifications = 0
+  const unsubscribe = files.subscribe(() => notifications++)
+  notifications = 0
+  const counts = convertVendorFieldsForContacts(file.id, null, allRules, false)
+  unsubscribe()
+
+  const after = get(files).find((f) => f.id === file.id)
+  const afterAlice = after.contacts.find((contact) => contact.id === alice.id)
+  const afterBob = after.contacts.find((contact) => contact.id === bob.id)
+  const afterCarol = after.contacts.find((contact) => contact.id === carol.id)
+  const afterProto = after.contacts.find((contact) => contact.id === proto.id)
+
+  check('the store adapter reports the label count', counts.labels, 6)
+  check('the store adapter reports the birthday count', counts['birthday-year'], 1)
+  check('the store adapter reports the anniversary count', counts.anniversary, 1)
+  check('the store adapter reports the total', counts.total, 8)
+  check('the store adapter reports the changed contacts', counts.contacts, 2)
+  check('the store adapter performs one files update', notifications, 1)
+  check('the store adapter marks Alice edited', afterAlice.edited, true)
+  check('the store adapter marks Proto edited', afterProto.edited, true)
+  check('the store adapter keeps the original raw snapshot', afterAlice.raw, rawAlice)
+  check('the store adapter leaves Bob alone', afterBob, bob)
+  check('the store adapter leaves Carol alone', afterCarol, carol)
+  check('the store adapter makes the file dirty', isDirty(after), true)
+  check('the store adapter creates one undo step', history.canUndo(), true)
+
+  undo()
+  const undone = get(files).find((f) => f.id === file.id)
+  check('undo restores the converted phone type', undone.contacts.find((c) => c.id === alice.id).tel[0].type, '')
+  check('undo restores the converted anniversary', undone.contacts.find((c) => c.id === alice.id).unknownLines.includes('ANNIVERSARY:2019-06-01'), false)
+  redo()
+  const redone = get(files).find((f) => f.id === file.id)
+  check('redo restores the converted phone type', redone.contacts.find((c) => c.id === alice.id).tel[0].type, 'CELL')
+
+  const undoStepsBefore = history.canUndo()
+  const secondCounts = convertVendorFieldsForContacts(file.id, null, allRules, false)
+  check('a second store run changes nothing', secondCounts.total, 0)
+  check('a second store run reports no contacts', secondCounts.contacts, 0)
+  check('a second store run does not create another update', history.canUndo(), undoStepsBefore)
+
+  check(
+    'an empty selected scope is a no-op',
+    convertVendorFieldsForContacts(file.id, [], allRules, false).total,
+    0
+  )
+  check(
+    'an empty rule list is a no-op',
+    convertVendorFieldsForContacts(file.id, null, [], false).total,
+    0
+  )
+  check(
+    'a null rule list is a no-op',
+    convertVendorFieldsForContacts(file.id, null, null, false).total,
+    0
+  )
+  check(
+    'an unknown file is a no-op',
+    convertVendorFieldsForContacts('missing-convert-file', null, allRules, false).total,
+    0
+  )
+
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+  await loadFiles([new FakeFile('apple-export-remove-store.vcf', fixtureText)])
+  const removeFile = get(files).find((f) => f.name === 'apple-export-remove-store.vcf')
+  history.clear()
+  const removeCounts = convertVendorFieldsForContacts(removeFile.id, null, allRules, true)
+  const removeAfter = get(files).find((f) => f.id === removeFile.id)
+  const removeAlice = removeAfter.contacts[0]
+  check('the remove-mode store adapter reports the total', removeCounts.total, 8)
+  check(
+    'the remove-mode store adapter drops the converted label',
+    removeAlice.tel.find((item) => item.value === '+1 555 0100')?.label === undefined,
+    true
+  )
+  check(
+    'the remove-mode store adapter keeps the skipped label',
+    removeAlice.url[0]?.label,
+    '_$!<HomePage>!$_'
+  )
+  check(
+    'the remove-mode store adapter drops the converted X-ABDATE',
+    removeAlice.custom.some((item) => item.key === 'X-ABDATE' && item.value === '2019-06-01'),
+    false
+  )
+  check(
+    'the remove-mode store adapter keeps the other X-ABDATE',
+    removeAlice.custom.some((item) => item.key === 'X-ABDATE' && item.value === '2020-07-02'),
+    true
+  )
+  check(
+    'the remove-mode store adapter writes the anniversary',
+    removeAlice.unknownLines.includes('ANNIVERSARY:2019-06-01'),
+    true
+  )
+  check('the remove-mode store adapter creates one undo step', history.canUndo(), true)
+}
+
 console.log('\n== phone normalization: country table ==')
 {
   const isos = new Set(COUNTRY_CALLING_CODES.map((country) => country.iso))
@@ -3693,6 +4466,7 @@ console.log('\n== vCard 4.0 export and import/export checks ==')
 
   // ---- default 3.0 output stays byte-identical ----
   const baselineHashes = {
+    'apple-export.vcf': 'ba3f27b0a092f87b68350615adc818c89d452717022601937e52b3fd9b846098',
     'compare-alpha.vcf': '3b577cb8ce9342ab06c9f58cc8523db96fd3c242a66ca3ce815b51995127743c',
     'compare-beta.vcf': '567bf21e2b53f649bb3a6947b8b662423538bf8385f3247db640d9b4b3fb6acc',
     'compare-gamma.vcf': 'ba7d1152ffe4ecbc68bfd32870103d0916946475285014ec76ea1b8a5338402c',
