@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.17.0
+
+- The file-actions menu has **Normalize phone numbers…**. Choose selected contacts or the whole file, then tick **Remove spaces, dashes and brackets** and/or **Write numbers with the country code (+…)**.
+- Option 2 only turns on after a country is picked; there is no default country. The country picker has a text filter and shows labels such as `+60 Malaysia`. A country whose trunk prefix is not known shows **National numbers cannot be converted for this country.**
+- Conversion rules: `+…` is already international, a leading `00` becomes `+`, a national number starting with the country's trunk prefix loses that prefix (unless the country keeps it, like Italy) and gains `+code`, and NANP numbers use the 10-digit or 11-digit-starting-with-1 rule.
+- Letters, extensions (`x`, `ext`, `;ext=`, `#`), pause/wait characters (`,` and `;`), service/USSD codes (`*`, `#`), and numbers with fewer than six digits are never changed. A `tel:` prefix is processed after the prefix and kept.
+- The dialog previews before → after (at most 100 rows), shows the total count, and groups skipped numbers by reason. Nothing changes until **Apply (N numbers in M contacts)**.
+- Apply uses one atomic `files.update`: only changed contacts are replaced and marked edited, phone types/labels/order are preserved, the pre-edit snapshot stays untouched, the file becomes dirty, and one undo step restores everything. Running the same normalization again is a no-op.
+- Added `examples/phones.vcf` with national and international formats, `00` prefixes, `tel:` values, extensions, letters, short codes, USSD codes, pause characters, and a grouped labeled phone.
+- Added `npm run verify` checks for the local calling-code table, every conversion and skip rule, idempotence, `tel:` handling, preview/apply counts, store atomicity/undo, export/re-parse, the fixture, and bad input (1 MB line, odd characters, `__proto__` group/property/ISO).
+
 ## v0.16.0
 
 - The file-actions menu has **Vendor fields…**: it scans the file (or the selected contacts) for `X-` fields and groups them by the vendor the prefix belongs to: Apple, Android, Microsoft, Evolution, KDE, Mozilla, WhatsApp, and **Unknown (vendor not recognized)** for everything else.

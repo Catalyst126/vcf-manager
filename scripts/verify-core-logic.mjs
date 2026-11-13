@@ -137,6 +137,7 @@ const {
   addGroupToUngrouped,
   removeMediaFields,
   removeVendorFieldsForContacts,
+  normalizePhonesForContacts,
   MUTATING_OPERATIONS,
 } = await import('../src/lib/file-state.js')
 const history = await import('../src/lib/history.js')
@@ -182,6 +183,16 @@ const {
   removeVendorFields,
   removeUnusedGroupPrefixes,
 } = await import('../src/lib/vendor-fields.js')
+const { COUNTRY_CALLING_CODES } = await import('../src/lib/data/country-calling-codes.js')
+const {
+  normalizePhone: normalizePhoneValue,
+  findCountry,
+  countryLabel,
+  filterCountries,
+  buildPhonePlan,
+  buildPhonePreview,
+  formatPhoneApplyLabel,
+} = await import('../src/lib/phone-normalize.js')
 
 console.log('\n== parser + writer ==')
 {
@@ -1909,6 +1920,19 @@ console.log('\n== history: undo and redo for every mutating operation ==')
         removeVendorFieldsForContacts(fileId, ids, new Set(['Apple|X-ABUID']), false),
     },
     {
+      name: 'normalizePhonesForContacts',
+      label: /^Normalize phone numbers in 2 contacts$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-phones.vcf',
+          vcard('Phone One', 'TEL;TYPE=CELL:0123 456 789\n') +
+            vcard('Phone Two', 'TEL;TYPE=HOME:(555) 123-4567\n')
+        )
+        return { fileId: file.id }
+      },
+      run: ({ fileId }) => normalizePhonesForContacts(fileId, null, { cleanSeparators: true }),
+    },
+    {
       name: 'addMissingUids',
       label: /^Add missing UIDs to 2 contacts$/,
       setup: async () => {
@@ -2993,6 +3017,503 @@ console.log('\n== vendor fields: store removal ==')
   )
   const prefixOnly = removeVendorFieldsForContacts(allFile.id, [allFile.contacts[0].id], new Set(), true)
   check('prefix-only removal reports the changed contact', prefixOnly, 1)
+}
+
+console.log('\n== phone normalization: country table ==')
+{
+  const isos = new Set(COUNTRY_CALLING_CODES.map((country) => country.iso))
+  check('the country table is not empty', COUNTRY_CALLING_CODES.length >= 200, true)
+  check('every country has a unique ISO code', isos.size, COUNTRY_CALLING_CODES.length)
+  check(
+    'every ISO code is two uppercase letters',
+    COUNTRY_CALLING_CODES.every((country) => /^[A-Z]{2}$/.test(country.iso)),
+    true
+  )
+  check(
+    'every country has a name',
+    COUNTRY_CALLING_CODES.every((country) => typeof country.name === 'string' && country.name.length > 0),
+    true
+  )
+  check(
+    'every calling code is numeric',
+    COUNTRY_CALLING_CODES.every((country) => /^[1-9][0-9]{0,3}$/.test(country.code)),
+    true
+  )
+  check(
+    'every trunk is null, empty, or one or two digits',
+    COUNTRY_CALLING_CODES.every(
+      (country) =>
+        country.trunk === null ||
+        country.trunk === '' ||
+        (typeof country.trunk === 'string' && /^[0-9]{1,2}$/.test(country.trunk))
+    ),
+    true
+  )
+  check(
+    'every keepTrunk is a boolean',
+    COUNTRY_CALLING_CODES.every((country) => typeof country.keepTrunk === 'boolean'),
+    true
+  )
+
+  const anchors = {
+    US: ['1', ''],
+    CA: ['1', ''],
+    GB: ['44', '0'],
+    DE: ['49', '0'],
+    IN: ['91', '0'],
+    MY: ['60', '0'],
+    AU: ['61', '0'],
+    FR: ['33', '0'],
+    JP: ['81', '0'],
+    BR: ['55', '0'],
+    IT: ['39', '0'],
+  }
+  for (const [iso, [code, trunk]] of Object.entries(anchors)) {
+    check(`${iso} has calling code ${code}`, findCountry(iso)?.code, code)
+    check(`${iso} has trunk ${JSON.stringify(trunk)}`, findCountry(iso)?.trunk, trunk)
+  }
+  check('Italy keeps the leading zero', findCountry('IT')?.keepTrunk, true)
+  check(
+    'every NANP entry has no trunk prefix',
+    COUNTRY_CALLING_CODES.filter((country) => country.code === '1').every(
+      (country) => country.trunk === '' && country.keepTrunk === false
+    ),
+    true
+  )
+  check('there is more than one NANP country', COUNTRY_CALLING_CODES.filter((c) => c.code === '1').length > 20, true)
+  check('ISO lookup is case-insensitive', findCountry('my')?.name, 'Malaysia')
+  check('an unknown ISO code returns null', findCountry('ZZ'), null)
+  check('an empty ISO code returns null', findCountry(''), null)
+  check('a __proto__ ISO code returns null', findCountry('__proto__'), null)
+  check('countryLabel formats the picker text', countryLabel(findCountry('MY')), '+60 Malaysia')
+  check('countryLabel tolerates null', countryLabel(null), '')
+  check('the country filter matches a name', filterCountries('malaysia').some((c) => c.iso === 'MY'), true)
+  check('the country filter matches a calling code', filterCountries('60').some((c) => c.iso === 'MY'), true)
+  check('the country filter matches a plus code', filterCountries('+60').some((c) => c.iso === 'MY'), true)
+  check('the country filter matches an ISO code', filterCountries('my').some((c) => c.iso === 'MY'), true)
+  check('an empty filter lists every country', filterCountries('').length, COUNTRY_CALLING_CODES.length)
+  check('an odd filter returns nothing', filterCountries('__proto__').length, 0)
+  check('the filter limit is applied', filterCountries('', 5).length, 5)
+  check('country table handling does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+}
+
+console.log('\n== phone normalization: normalizePhone ==')
+{
+  const np = (value, options) => normalizePhoneValue(value, options)
+
+  const clean = np('(555) 123-4567', { cleanSeparators: true })
+  check('cleaning removes spaces, brackets, and dashes', clean.result, '5551234567')
+  check('cleaning reports changed', clean.status, 'changed')
+  check('cleaning reports its reason', clean.reason, 'cleaned separators')
+  check(
+    'cleaning removes a non-breaking space',
+    np(`0123\u00a0456\u00a0789`, { cleanSeparators: true }).result,
+    '0123456789'
+  )
+  check(
+    'cleaning keeps a leading plus',
+    np('+60 12 345 6789', { cleanSeparators: true }).result,
+    '+60123456789'
+  )
+  check(
+    'cleaning removes dots and en dashes',
+    np('44.20\u20137946-0958', { cleanSeparators: true }).result,
+    '442079460958'
+  )
+  check('an already clean value is unchanged', np('0123456789', { cleanSeparators: true }).status, 'unchanged')
+  check('no option selected leaves the value unchanged', np('0123 456 789', {}).status, 'unchanged')
+  check('no option selected reports a reason', np('0123 456 789', {}).reason, 'no option selected')
+
+  check(
+    'Malaysia national number becomes +60',
+    np('0123 456 789', { defaultIso: 'MY', toInternational: true }).result,
+    '+60123456789'
+  )
+  check(
+    'United Kingdom national number becomes +44',
+    np('020 7946 0958', { defaultIso: 'GB', toInternational: true }).result,
+    '+442079460958'
+  )
+  check(
+    'Germany national number becomes +49',
+    np('030 123456', { defaultIso: 'DE', toInternational: true }).result,
+    '+4930123456'
+  )
+  check(
+    'France national number becomes +33',
+    np('01 23 45 67 89', { defaultIso: 'FR', toInternational: true }).result,
+    '+33123456789'
+  )
+  check(
+    'India national number becomes +91',
+    np('098765 43210', { defaultIso: 'IN', toInternational: true }).result,
+    '+919876543210'
+  )
+  check(
+    'Australia national number becomes +61',
+    np('(02) 1234 5678', { defaultIso: 'AU', toInternational: true }).result,
+    '+61212345678'
+  )
+  check(
+    'Japan national number becomes +81',
+    np('090-1234-5678', { defaultIso: 'JP', toInternational: true }).result,
+    '+819012345678'
+  )
+  check(
+    'Brazil national number becomes +55',
+    np('011 91234-5678', { defaultIso: 'BR', toInternational: true }).result,
+    '+5511912345678'
+  )
+  check(
+    'Italy keeps the leading zero after +39',
+    np('06 1234 5678', { defaultIso: 'IT', toInternational: true }).result,
+    '+390612345678'
+  )
+  check(
+    'a NANP 10-digit number becomes +1',
+    np('(555) 123-4567', { defaultIso: 'US', toInternational: true }).result,
+    '+15551234567'
+  )
+  check(
+    'a NANP 11-digit number starting with 1 becomes +',
+    np('1 416 555 0123', { defaultIso: 'CA', toInternational: true }).result,
+    '+14165550123'
+  )
+  check(
+    'a leading 00 becomes +',
+    np('0044 20 7946 0958', { toInternational: true }).result,
+    '+442079460958'
+  )
+  check(
+    'an already international number is kept',
+    np('+44 20 7946 0958', { toInternational: true }).result,
+    '+442079460958'
+  )
+  check(
+    'a national number with no country is skipped',
+    np('0123 456 789', { toInternational: true }).status,
+    'skipped'
+  )
+  check(
+    'a national number with no country names the reason',
+    np('0123 456 789', { toInternational: true }).reason,
+    'country cannot be determined'
+  )
+  check(
+    'a country with an unknown trunk is skipped',
+    np('612345', { defaultIso: 'AD', toInternational: true }).reason,
+    'country cannot be determined'
+  )
+  check(
+    'a number without the expected trunk is skipped',
+    np('12345678', { defaultIso: 'MY', toInternational: true }).reason,
+    'country cannot be determined'
+  )
+  check(
+    'a short NANP number is skipped',
+    np('555123456', { defaultIso: 'US', toInternational: true }).reason,
+    'country cannot be determined'
+  )
+  check(
+    'a country with no trunk prefix still gets +code',
+    np('912 345 678', { defaultIso: 'ES', toInternational: true }).result,
+    '+34912345678'
+  )
+  check(
+    'cleaning and internationalizing work together',
+    np('0123 456 789', { defaultIso: 'MY', cleanSeparators: true, toInternational: true }).result,
+    '+60123456789'
+  )
+
+  const skipCases = [
+    ['1-800-FLOWERS', 'contains letters'],
+    ['0123 456 789 x123', 'extension'],
+    ['0123 456 789 ext. 45', 'extension'],
+    ['0123 456 789;ext=99', 'extension'],
+    ['0123 456 789 #123', 'service or USSD code'],
+    ['555-123-4567,,8', 'pause or wait character'],
+    ['555-123-4567;12', 'pause or wait character'],
+    ['*123#', 'service or USSD code'],
+    ['12345', 'too few digits'],
+    ['0123/456789', 'unrecognized format'],
+  ]
+  for (const [value, reason] of skipCases) {
+    const result = np(value, { defaultIso: 'MY', cleanSeparators: true, toInternational: true })
+    check(`skip "${value}"`, result.status, 'skipped')
+    check(`skip reason for "${value}"`, result.reason, reason)
+    check(`skip keeps "${value}" exactly`, result.result, value)
+  }
+
+  check('an empty value is skipped', np('', { cleanSeparators: true }).reason, 'empty value')
+  check('a whitespace value is skipped', np('   ', { cleanSeparators: true }).reason, 'empty value')
+  check('null is skipped without throwing', np(null, { cleanSeparators: true }).status, 'skipped')
+  check('a number input does not throw', np(123456789, { cleanSeparators: true }).status, 'unchanged')
+
+  const telConverted = np('tel:0123 456 789', { defaultIso: 'MY', toInternational: true })
+  check('a tel: prefix is kept', telConverted.result, 'tel:+60123456789')
+  check('a tel: prefix is processed after the prefix', telConverted.status, 'changed')
+  const telSkipped = np('tel:1-800-FLOWERS', { cleanSeparators: true })
+  check('a skipped tel: value is left exactly as it was', telSkipped.result, 'tel:1-800-FLOWERS')
+  check('a tel: extension is skipped', telSkipped.reason, 'contains letters')
+
+  const options = { defaultIso: 'MY', cleanSeparators: true, toInternational: true }
+  const first = np('0123 456 789', options)
+  const second = np(first.result, options)
+  check('a second run changes nothing', second.status, 'unchanged')
+  check('a second run keeps the value', second.result, first.result)
+  const firstClean = np('(555) 123-4567', { cleanSeparators: true })
+  check('cleaning is idempotent', np(firstClean.result, { cleanSeparators: true }).status, 'unchanged')
+
+  check(
+    'a 1 MB separator line is handled without backtracking',
+    np('1-'.repeat(512 * 1024), { cleanSeparators: true }).result.length,
+    512 * 1024
+  )
+  check(
+    'a 1 MB letter line is skipped',
+    np('1'.repeat(512 * 1024) + 'A'.repeat(512 * 1024), { cleanSeparators: true }).status,
+    'skipped'
+  )
+  check(
+    'a __proto__ ISO does not break normalization',
+    np('0123 456 789', { defaultIso: '__proto__', toInternational: true }).status,
+    'skipped'
+  )
+  check('normalizePhone does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+}
+
+console.log('\n== phone normalization: plan, preview, label ==')
+{
+  const contacts = [
+    plainContact({
+      id: 'c-phone-a',
+      fn: 'Phone A',
+      tel: [
+        { id: 't-a1', value: '0123 456 789', type: 'CELL', label: 'Mobile' },
+        { id: 't-a2', value: 'keep me', type: 'HOME' },
+      ],
+    }),
+    plainContact({
+      id: 'c-phone-b',
+      fn: 'Phone B',
+      tel: [{ id: 't-b1', value: '+60 12 345 6789', type: 'WORK' }],
+    }),
+    plainContact({ id: 'c-phone-c', fn: 'Phone C', tel: [] }),
+  ]
+
+  const plan = buildPhonePlan(contacts, { defaultIso: 'MY', toInternational: true })
+  check('the plan changes two numbers', plan.counts.changed, 2)
+  check('the plan skips one number', plan.counts.skipped, 1)
+  check('the plan leaves no number unchanged', plan.counts.unchanged, 0)
+  check('the plan touches two contacts', plan.counts.contacts, 2)
+  check('the plan replaces only changed contacts', plan.replacements.size, 2)
+  check('an untouched contact is not replaced', plan.replacements.has('c-phone-c'), false)
+  const plannedA = plan.replacements.get('c-phone-a')
+  check('the planned order is kept', plannedA.length, 2)
+  check('the planned value is converted', plannedA[0].value, '+60123456789')
+  check('the phone type is preserved', plannedA[0].type, 'CELL')
+  check('the phone label is preserved', plannedA[0].label, 'Mobile')
+  check('the skipped phone keeps its value', plannedA[1].value, 'keep me')
+  check('the skipped phone keeps its object', plannedA[1], contacts[0].tel[1])
+
+  const preview = buildPhonePreview(contacts, { defaultIso: 'MY', toInternational: true })
+  check('the preview counts every phone', preview.total, 3)
+  check('the preview lists changed rows', preview.rows.length, 2)
+  check('the preview totals the changes', preview.counts.changed, 2)
+  check('the preview groups skipped numbers', preview.skipped.length, 1)
+  check('the skipped group names its reason', preview.skipped[0].reason, 'contains letters')
+  check('the skipped group counts its numbers', preview.skipped[0].count, 1)
+  check('the skipped group shows an example', preview.skipped[0].examples[0], 'keep me')
+  check('the preview row shows before and after', preview.rows[0].after, '+60123456789')
+  check('the preview respects its row limit', buildPhonePreview(contacts, { defaultIso: 'MY', toInternational: true }, 1).rows.length, 1)
+  check('the preview total is not limited', buildPhonePreview(contacts, { defaultIso: 'MY', toInternational: true }, 1).total, 3)
+  check('the apply label counts numbers and contacts', formatPhoneApplyLabel(preview.counts), 'Apply (2 numbers in 2 contacts)')
+  check('the singular apply label is correct', formatPhoneApplyLabel({ changed: 1, contacts: 1 }), 'Apply (1 number in 1 contact)')
+  check('the empty apply label is correct', formatPhoneApplyLabel({}), 'Apply (0 numbers in 0 contacts)')
+
+  const protoContact = plainContact({
+    id: '__proto__',
+    tel: [{ id: 't-proto', value: '0123 456 789', type: 'CELL' }],
+  })
+  const protoPlan = buildPhonePlan([protoContact], { defaultIso: 'MY', toInternational: true })
+  check('a __proto__ contact id works in the plan', protoPlan.replacements.get('__proto__')[0].value, '+60123456789')
+  check('the plan does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+}
+
+console.log('\n== phone normalization: store ==')
+{
+  const phoneText =
+    vcard(
+      'Phone One',
+      'item1.TEL;TYPE=CELL:0123 456 789\nitem1.X-ABLabel:Mobile\nTEL;TYPE=HOME:keep me\n'
+    ) +
+    vcard('Phone Two', 'TEL;TYPE=WORK:+60 12 345 6789\n') +
+    vcard('Phone Three', 'TEL;TYPE=CELL:0123456789\n')
+
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+  await loadFiles([new FakeFile('phones-store.vcf', phoneText)])
+  const file = get(files).find((f) => f.name === 'phones-store.vcf')
+  const [one, two, three] = file.contacts
+  const rawOne = one.raw
+  history.clear()
+
+  let notifications = 0
+  const unsubscribe = files.subscribe(() => notifications++)
+  notifications = 0
+  const counts = normalizePhonesForContacts(file.id, [one.id, two.id], {
+    defaultIso: 'MY',
+    toInternational: true,
+  })
+  unsubscribe()
+
+  const after = get(files).find((f) => f.id === file.id)
+  const afterOne = after.contacts.find((c) => c.id === one.id)
+  const afterTwo = after.contacts.find((c) => c.id === two.id)
+  const afterThree = after.contacts.find((c) => c.id === three.id)
+
+  check('the store changes two numbers', counts.changed, 2)
+  check('the store skips one number', counts.skipped, 1)
+  check('the store changes two contacts', counts.contacts, 2)
+  check('the store performs one files update', notifications, 1)
+  check('the store converts the phone value', afterOne.tel[0].value, '+60123456789')
+  check('the store keeps the phone type', afterOne.tel[0].type.toLowerCase(), 'cell')
+  check('the store keeps the phone label', afterOne.tel[0].label, 'Mobile')
+  check('the store keeps phone order', afterOne.tel.length, 2)
+  check('the store keeps the skipped phone', afterOne.tel[1].value, 'keep me')
+  check('the store converts the second contact', afterTwo.tel[0].value, '+60123456789')
+  check('the store marks a changed contact edited', afterOne.edited, true)
+  check('the store keeps the original raw snapshot', afterOne.raw, rawOne)
+  check('the store leaves an out-of-scope contact alone', afterThree, three)
+  check('the store makes the file dirty', isDirty(after), true)
+  check('the store creates one undo step', history.canUndo(), true)
+  check('the store labels the undo step', history.labels().undo, 'Normalize phone numbers in 2 contacts')
+
+  undo()
+  check(
+    'undo restores the original phone',
+    get(files).find((f) => f.id === file.id).contacts.find((c) => c.id === one.id).tel[0].value,
+    '0123 456 789'
+  )
+  redo()
+  check(
+    'redo converts the phone again',
+    get(files).find((f) => f.id === file.id).contacts.find((c) => c.id === one.id).tel[0].value,
+    '+60123456789'
+  )
+
+  history.clear()
+  notifications = 0
+  const againUnsubscribe = files.subscribe(() => notifications++)
+  notifications = 0
+  const again = normalizePhonesForContacts(file.id, [one.id, two.id], {
+    defaultIso: 'MY',
+    toInternational: true,
+  })
+  againUnsubscribe()
+  check('a second store run changes nothing', again.changed, 0)
+  check('a second store run leaves no undo step', history.canUndo(), false)
+  check('a second store run performs no files update', notifications, 0)
+
+  files.set([])
+  activeFileId.set(null)
+  history.clear()
+  await loadFiles([new FakeFile('phones-all.vcf', phoneText)])
+  const allFile = get(files).find((f) => f.name === 'phones-all.vcf')
+  const allCounts = normalizePhonesForContacts(allFile.id, null, {
+    defaultIso: 'MY',
+    toInternational: true,
+  })
+  check('a null scope applies to every contact', allCounts.contacts, 3)
+  check('a null scope counts every changed number', allCounts.changed, 3)
+  check('a null scope still skips extensions', allCounts.skipped, 1)
+
+  const noScope = normalizePhonesForContacts(allFile.id, [], { defaultIso: 'MY', toInternational: true })
+  check('an empty selected scope is a no-op', noScope.changed, 0)
+  check(
+    'an unknown file is a no-op',
+    normalizePhonesForContacts('missing-phone-file', null, { defaultIso: 'MY', toInternational: true }).changed,
+    0
+  )
+  check(
+    'no options is a no-op',
+    normalizePhonesForContacts(allFile.id, null, {}).changed,
+    0
+  )
+  const missing = normalizePhonesForContacts(allFile.id, ['missing-contact'], {
+    defaultIso: 'MY',
+    toInternational: true,
+  })
+  check('a scope with no matching contact is a no-op', missing.changed, 0)
+
+  const exportedFile = get(files).find((f) => f.id === allFile.id)
+  const exportedText = serializeVCardFile(exportedFile.contacts)
+  const reparsed = parseVCardFile(exportedText).contacts
+  check('export keeps the normalized phone', reparsed[0].tel[0].value, '+60123456789')
+  check(
+    'export keeps the phone type',
+    reparsed[0].tel[0].type.toLowerCase().includes('cell'),
+    true
+  )
+  check('export keeps the skipped phone', reparsed[0].tel[1].value, 'keep me')
+  check('export keeps every phone', reparsed.reduce((n, c) => n + c.tel.length, 0), 4)
+}
+
+console.log('\n== phone normalization: fixture ==')
+{
+  const phoneText = readFileSync(new NodeURL('../examples/phones.vcf', import.meta.url), 'utf8')
+  const parsed = parseVCardFile(phoneText)
+  const values = parsed.contacts.flatMap((contact) => contact.tel.map((tel) => tel.value))
+  const sourcePhoneCount = parsed.contacts.reduce((n, contact) => n + contact.tel.length, 0)
+
+  check('phones.vcf parses every card', parsed.contacts.length, 16)
+  check('phones.vcf has a national Malaysian number', values.includes('0123 456 789'), true)
+  check('phones.vcf has a formatted US number', values.includes('(555) 123-4567'), true)
+  check('phones.vcf has a 00-prefixed number', values.includes('0044 7700 900123'), true)
+  check('phones.vcf has an international number', values.includes('+44 20 7946 0958'), true)
+  check('phones.vcf has a tel: value', values.includes('tel:+60 12-345 6789'), true)
+  check('phones.vcf has an extension', values.includes('555-123-4567 x123'), true)
+  check('phones.vcf has an ext value', values.includes('555-123-4567 ext. 45'), true)
+  check('phones.vcf has a letter number', values.includes('1-800-FLOWERS'), true)
+  check('phones.vcf has a short code', values.includes('12345'), true)
+  check('phones.vcf has a USSD code', values.includes('*123#'), true)
+  check('phones.vcf has a grouped labeled phone', parsed.contacts.some((c) => c.tel.some((t) => t.label === 'Mobile')), true)
+
+  const plan = buildPhonePlan(parsed.contacts, { cleanSeparators: true })
+  const normalized = parsed.contacts.map((contact) => {
+    const tel = plan.replacements.get(contact.id)
+    return tel ? { ...contact, tel } : contact
+  })
+  const reparsed = parseVCardFile(serializeVCardFile(normalized)).contacts
+  const reparsedValues = reparsed.flatMap((contact) => contact.tel.map((tel) => tel.value))
+  check('normalizing the fixture changes something', plan.counts.changed > 0, true)
+  check('the fixture round trip keeps every phone', reparsedValues.length, sourcePhoneCount)
+  check(
+    'the fixture round trip keeps every value',
+    reparsedValues.join('\u0000'),
+    normalized.flatMap((contact) => contact.tel.map((tel) => tel.value)).join('\u0000')
+  )
+  check(
+    'the fixture round trip keeps the extension value',
+    reparsedValues.includes('555-123-4567 x123'),
+    true
+  )
+
+  const protoText = vcard(
+    'Proto Phone',
+    'TEL;TYPE=CELL:0123 456 789\nitem__proto__.TEL;TYPE=HOME:012 345 6789\nitem__proto__.X-ABLabel:Other\nX-__proto__:value\nCATEGORIES:__proto__\n'
+  )
+  const protoContact = parseVCardFile(protoText).contacts[0]
+  const protoNormalized = buildPhonePlan([protoContact], { defaultIso: 'MY', toInternational: true })
+  check('a __proto__ group does not block phone normalization', protoNormalized.counts.changed, 2)
+  check(
+    'a __proto__ group keeps its phone value',
+    protoNormalized.replacements.get(protoContact.id)[1].value,
+    '+60123456789'
+  )
+  check('the fixture does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

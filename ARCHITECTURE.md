@@ -136,6 +136,13 @@ src/
                        A Map is used for every content-keyed structure, so a
                        property named __proto__ is ordinary data. Raw line
                        splitting comes from the parser helpers.
+    phone-normalize.js  Pure phone cleanup/conversion: separator cleaning,
+                       trunk-prefix -> +code conversion, NANP rules, extension/
+                       pause/service/short-number skip rules, and the
+                       plan/preview helpers shared by the dialog and the store.
+    data/country-calling-codes.js  Offline ISO -> calling code + trunk table.
+                       A null trunk means "not sure", so national numbers are
+                       never converted for that country.
     settings.js       localStorage-backed settings (currently just dragAction).
     download.js       The one DOM-touching helper split out of file-state.js:
                        triggers a browser file-save via a throwaway <a download>.
@@ -177,6 +184,10 @@ src/
                         vendor with line/contact counts and samples, unticked
                         by default, selected/all scope, optional unused-prefix
                         removal, and one confirmed store call.
+    PhoneNormalizeModal.svelte  Bulk phone window: selected/all scope, separator
+                        cleaning and/or +country conversion, filtered country
+                        picker, before/after preview, skipped groups, and one
+                        confirmed store call.
     FilePanel.svelte    Per-file list: text + group filters, selection bar,
                          full and selected-only export buttons, file-actions
                          menu, group operations, and the SortableJS instance
@@ -212,6 +223,9 @@ examples/
   vendors.vcf        Vendor-field fixture: Apple, Android, Microsoft, unknown
                       X- fields, X-__proto__, and standard fields that must
                       never be listed.
+  phones.vcf         Phone fixture: national/international formats, 00
+                      prefixes, tel: values, extensions, letters, short codes,
+                      USSD codes, pause characters, and a labeled phone.
 ```
 
 ## Parser (`vcard-parser.js`)
@@ -337,6 +351,45 @@ name, phone, email, address, URL, UID, CATEGORIES, BDAY, or PHOTO line.
 `VendorCleanupModal.svelte` and `FilePanel.svelte` are presentation only. All
 checkboxes start unticked and Apply is disabled until something is selected.
 
+## Phone normalization (`phone-normalize.js`)
+
+Exports often mix `0123 456 789`, `(555) 123-4567`, `0044 …`, and `+44 …`. The
+app has no network access and no phone library, so this feature uses a small
+local table (`data/country-calling-codes.js`) that was written offline — it is
+**not** checked against the ITU E.164 list.
+
+- The table has one entry per country/territory: `{ iso, name, code, trunk,
+  keepTrunk }`. `trunk: '0'` is the common case; `trunk: ''` means the country
+  is known to have no trunk prefix (all NANP entries, Spain, Portugal, etc.);
+  `trunk: null` means the prefix is **unknown**, so national numbers are never
+  converted for that country. Italy and the Holy See set `keepTrunk: true`.
+- `normalizePhone(value, options)` returns `{ status, result, reason }`. On
+  `skipped`, `result` is the original value byte for byte. It refuses to touch
+  letters, extensions (`x`, `ext`, `;ext=`, `#`), pause/wait characters (`,`
+  and `;`), service/USSD codes (`*`, `#`), numbers with fewer than six digits,
+  and anything whose country cannot be determined.
+- A `tel:` prefix is stripped for processing and re-attached exactly as it
+  arrived. Separator cleaning removes whitespace/NBSP, dots, dashes, and
+  `()[]`, while keeping one leading `+`.
+- Conversion order: `+…` is already international; `00` becomes `+`; NANP
+  numbers are 10 digits or 11 digits starting with `1`; every other national
+  number must start with the selected country's trunk prefix (unless
+  `keepTrunk`). Everything else is skipped with reason
+  `country cannot be determined`.
+- `buildPhonePlan` produces replacements keyed by contact id in a `Map`, so
+  only changed contacts are copied. `buildPhonePreview` uses the same
+  `normalizePhone` calls to build ≤100 before/after rows, counts, and skipped
+  groups (reason, count, up to three examples). `formatPhoneApplyLabel`
+  produces the button text.
+- `normalizePhonesForContacts(fileId, contactIds|null, options)` is the store
+  adapter: one atomic `files.update`, only changed contacts replaced and marked
+  `edited`, phone ids/types/labels/order preserved, the original `raw` snapshot
+  untouched, the revision bumped once, and one undo step. A no-op (unknown
+  file, empty selection, no options, or nothing changed) creates no step.
+- `PhoneNormalizeModal.svelte` is presentation only. Option 2 cannot be ticked
+  until a country is picked, there is no default country, and a `null`-trunk
+  country shows the "cannot be converted" note. Nothing changes until Apply.
+
 ## State flow
 
 `file-state.js` exports a handful of Svelte stores (`files`, `activeFileId`,
@@ -348,6 +401,7 @@ always go through one of these functions:
 `setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
 `batchRemove` · `batchSetField` · `setGroupsForSelected` ·
 `addGroupToUngrouped` · `removeMediaFields` · `removeVendorFieldsForContacts` ·
+`normalizePhonesForContacts` ·
 `toggleSelect` ·
 `setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
 `mergeContacts` · `removeDuplicateCopies` · `mergeDuplicateGroups` ·
@@ -376,6 +430,12 @@ and records no history.
 follows the same pattern for vendor cleanup. It applies field removal first
 and unused-prefix removal second inside the same update, so one Apply is one
 undo step. An empty selection with the prefix option off is a no-op.
+
+`normalizePhonesForContacts(fileId, contactIds, options)` follows it for phone
+normalization. It changes only `tel[].value`, preserves type labels and order,
+replaces only contacts that actually changed (marking them edited), and returns
+`{ changed, unchanged, skipped, contacts }`. A null `contactIds` means the
+whole file; an empty selected scope, no options, or an unknown file is a no-op.
 
 `createFileFromContacts(name, contacts)` is how the compare feature turns a
 kept-contact list into a real open file. It deep-clones every contact with a
@@ -674,6 +734,14 @@ mode.
   confirmations, and the "Not duplicates" hiding are reviewed but were not
   clicked through by an automated browser test. The same applies to the
   build-only CSP console check.
+- **Phone normalization is offline-only.** The calling-code table was written
+  without internet access and was not checked against the ITU E.164 list.
+  Countries whose trunk prefix was uncertain are stored as `null`, so they
+  intentionally only support separator cleaning. `normalizePhone`, the
+  plan/preview helpers, the store adapter, undo, and the fixture round trip
+  are covered by `npm run verify`. The dialog was also clicked through once in
+  the built app (scope, country filter/select, both options, preview table,
+  skipped groups, Apply, undo/redo, Escape), but there is no automated UI test.
 - **The unsaved-changes warning is not browser-verified.** `isDirty`,
   `dirtyFiles`, token uniqueness, "export makes it clean", the re-edit case,
   and the whole request/cancel/confirm close flow are covered by
@@ -705,7 +773,7 @@ comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison, v0.10.0
 group management via CATEGORIES, v0.11.0 duplicate finder + merge, v0.12.0
 unsaved-changes warning (revision tokens + close/leave guards), v0.13.0
 undo/redo, v0.14.0 selected-contact export, v0.15.0 birthday + photo editing
-and optional bulk removal, v0.16.0 vendor-specific X- field cleanup. There was
-no dedicated "fix bugs" version —
+and optional bulk removal, v0.16.0 vendor-specific X- field cleanup, v0.17.0
+phone number normalization. There was no dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.

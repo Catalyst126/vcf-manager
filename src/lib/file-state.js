@@ -10,6 +10,7 @@ import { hasUid } from './contact-identity.js'
 import { categoriesEqual, combineCategories, getCategories, setCategories } from './categories.js'
 import { removeBirthday, removePhoto } from './media-fields.js'
 import { removeUnusedGroupPrefixes, removeVendorFields } from './vendor-fields.js'
+import { buildPhonePlan } from './phone-normalize.js'
 import * as history from './history.js'
 
 export const MAX_RECOMMENDED_FILES = 5
@@ -29,6 +30,7 @@ export const MUTATING_OPERATIONS = [
   'addGroupToUngrouped',
   'removeMediaFields',
   'removeVendorFieldsForContacts',
+  'normalizePhonesForContacts',
   'addMissingUids',
   'createFileFromContacts',
   'mergeContacts',
@@ -632,6 +634,49 @@ export function removeVendorFieldsForContacts(fileId, contactIds, selection, rem
     }
   )
   return changed
+}
+
+/** Normalize phone values in one atomic files.update. Only phone values and
+ * the contacts that actually change are replaced (changed contacts get
+ * `edited: true`); phone ids, type labels, order, and the raw snapshot are
+ * preserved. Returns per-number counts plus the number of changed contacts. */
+export function normalizePhonesForContacts(fileId, contactIds, options) {
+  const zero = { changed: 0, unchanged: 0, skipped: 0, contacts: 0 }
+  const scope = contactIds == null ? null : new Set(Array.isArray(contactIds) ? contactIds : [])
+  if (!fileId || (scope && scope.size === 0)) return zero
+
+  const settings = {
+    cleanSeparators: options?.cleanSeparators === true,
+    toInternational: options?.toInternational === true,
+    defaultIso: typeof options?.defaultIso === 'string' ? options.defaultIso : '',
+  }
+  if (!settings.cleanSeparators && !settings.toInternational) return zero
+
+  let counts = zero
+  commit(
+    () => `Normalize phone numbers in ${counts.contacts} contact${counts.contacts === 1 ? '' : 's'}`,
+    (current) => {
+      const file = current.find((f) => f.id === fileId)
+      if (!file) return current
+      const targets = scope ? file.contacts.filter((c) => scope.has(c.id)) : file.contacts
+      const plan = buildPhonePlan(targets, settings)
+      counts = plan.counts
+      if (plan.replacements.size === 0) return current
+      return current.map((f) =>
+        f.id === fileId
+          ? {
+              ...f,
+              contacts: f.contacts.map((contact) => {
+                const tel = plan.replacements.get(contact.id)
+                return tel ? { ...contact, tel, edited: true } : contact
+              }),
+              revision: newRevision(),
+            }
+          : f
+      )
+    }
+  )
+  return counts
 }
 
 /** Drop ids from one file's selection, keeping every other selection entry. */

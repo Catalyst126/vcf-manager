@@ -8,6 +8,7 @@
   import DuplicatesModal from './DuplicatesModal.svelte'
   import RemoveFieldsModal from './RemoveFieldsModal.svelte'
   import VendorCleanupModal from './VendorCleanupModal.svelte'
+  import PhoneNormalizeModal from './PhoneNormalizeModal.svelte'
   import {
     requestCloseFile,
     isDirty,
@@ -27,6 +28,7 @@
     addGroupToUngrouped,
     removeMediaFields,
     removeVendorFieldsForContacts,
+    normalizePhonesForContacts,
   } from '../lib/file-state.js'
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { findDuplicateGroups } from '../lib/duplicates.js'
@@ -53,6 +55,8 @@
   let duplicateGroupsCount = 0
   let removeFieldsOpen = false
   let vendorFieldsOpen = false
+  let phoneNormalizeOpen = false
+  let phoneMessage = ''
 
   function exportFile() {
     exportOpenFile(file)
@@ -79,6 +83,8 @@
     duplicateGroupsCount = 0
     removeFieldsOpen = false
     vendorFieldsOpen = false
+    phoneNormalizeOpen = false
+    phoneMessage = ''
   }
   $: if (
     groupFilter &&
@@ -218,6 +224,20 @@
     vendorFieldsOpen = false
   }
 
+  function openPhoneNormalize() {
+    uidMenuOpen = false
+    phoneNormalizeOpen = true
+  }
+
+  function applyPhoneNormalize(options) {
+    const counts = normalizePhonesForContacts(file.id, options.contactIds, options)
+    phoneNormalizeOpen = false
+    phoneMessage =
+      counts.changed > 0
+        ? `Normalized ${counts.changed} phone number${counts.changed === 1 ? '' : 's'} in ${counts.contacts} contact${counts.contacts === 1 ? '' : 's'}. Export the file to save the change.`
+        : 'No phone numbers changed.'
+  }
+
   onMount(() => {
     sortable = Sortable.create(listEl, {
       group: { name: DRAG_GROUP, pull: 'clone', put: true },
@@ -319,6 +339,9 @@
           <button class="menu-item" role="menuitem" on:click={openVendorFields}>
             Vendor fields…
           </button>
+          <button class="menu-item" role="menuitem" on:click={openPhoneNormalize}>
+            Normalize phone numbers…
+          </button>
           {#if missingUidCount > 0}
             <button class="menu-item" role="menuitem" on:click={doAddMissingUids}>
               Add missing UIDs ({missingUidCount})
@@ -336,6 +359,10 @@
 
   {#if uidMessage}
     <div class="uid-message" role="status">{uidMessage}</div>
+  {/if}
+
+  {#if phoneMessage}
+    <div class="uid-message" role="status">{phoneMessage}</div>
   {/if}
 
   {#if sel.size > 0}
@@ -412,6 +439,15 @@
       selectedContacts={selectedFileContacts}
       onApply={applyVendorFields}
       onCancel={() => (vendorFieldsOpen = false)}
+    />
+  {/if}
+
+  {#if phoneNormalizeOpen}
+    <PhoneNormalizeModal
+      fileContacts={file.contacts}
+      selectedContacts={selectedFileContacts}
+      onApply={applyPhoneNormalize}
+      onCancel={() => (phoneNormalizeOpen = false)}
     />
   {/if}
 
