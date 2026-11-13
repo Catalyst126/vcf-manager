@@ -1,4 +1,4 @@
-# Local vCard Manager — v0.15.0
+# Local vCard Manager — v0.16.0
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
@@ -13,11 +13,11 @@ npm.cmd run start
 
 `start` builds the app and serves `dist/` with Vite preview at **http://127.0.0.1:4173**. The server binds to `127.0.0.1` only, so no other device on your network can connect, and `strictPort` makes it fail instead of silently choosing another port. On Windows you can also double-click `start.cmd` in the project folder.
 
-For iterative development, `npm.cmd run dev` still starts the Vite dev server. Run `npm.cmd run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store, undo/redo, duplicate matching/merge, selected export, birthday/photo parsing and removal).
+For iterative development, `npm.cmd run dev` still starts the Vite dev server. Run `npm.cmd run verify` any time after changing `src/lib/` — it's a fast, no-browser regression check (parser, writer, file-state store, undo/redo, duplicate matching/merge, selected export, birthday/photo parsing and removal, vendor-field scanning and cleanup).
 
 Don't double-click `dist/index.html` directly: the app is loaded as ES modules and browsers block those over `file://`. No network access is required at all — open the page, then disconnect from the internet or check DevTools → Network; every request is local and nothing goes out.
 
-A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away. `examples/no-uid.vcf` is a three-card file with no `UID` lines, useful for trying the v0.8.0 repair flow. `examples/compare-alpha.vcf`, `compare-beta.vcf`, and `compare-gamma.vcf` are a ready-made trio for the compare feature. `examples/duplicates.vcf` exercises the v0.11.0 duplicate finder: exact copies, shared emails, name-and-phone pairs, a note conflict, a chained three-card group, and cards that must never match (different UIDs, empty names, and a name-only pair that stays hidden until you opt in). `examples/media.vcf` covers the v0.15.0 birthday and photo fields: every accepted birthday form, an unusual birthday, a 2.1/3.0/4.0 embedded photo, a grouped photo, a link, invalid base64, and an SVG that must be refused.
+A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample.vcf` if you want something to open right away. `examples/no-uid.vcf` is a three-card file with no `UID` lines, useful for trying the v0.8.0 repair flow. `examples/compare-alpha.vcf`, `compare-beta.vcf`, and `compare-gamma.vcf` are a ready-made trio for the compare feature. `examples/duplicates.vcf` exercises the v0.11.0 duplicate finder: exact copies, shared emails, name-and-phone pairs, a note conflict, a chained three-card group, and cards that must never match (different UIDs, empty names, and a name-only pair that stays hidden until you opt in). `examples/media.vcf` covers the v0.15.0 birthday and photo fields: every accepted birthday form, an unusual birthday, a 2.1/3.0/4.0 embedded photo, a grouped photo, a link, invalid base64, and an SVG that must be refused. `examples/vendors.vcf` exercises the v0.16.0 vendor-field cleanup: Apple, Android, Microsoft, unknown vendor fields, `X-__proto__`, and standard fields that must never be listed.
 
 See **ARCHITECTURE.md** for the internal contact data model, module map, and
 an honest list of where this build deviates from the original spec and why
@@ -45,6 +45,7 @@ src/
     duplicates.js       # pure duplicate grouping, conflict detection, and merge building for one file
     categories.js       # pure CATEGORIES group logic: add/remove/replace, dedupe, counts
     media-fields.js     # pure BDAY/PHOTO logic: forms, validation, byte sniffing, base64, size limits, removal
+    vendor-fields.js    # pure X- field scan by vendor prefix, selection counting, field/prefix removal
     settings.js         # localStorage-backed settings (drag action, room to grow)
     download.js          # browser file-save helper (kept out of file-state.js on purpose)
     export-file.js       # the one export path: serialize -> download -> mark the file saved
@@ -59,6 +60,7 @@ src/
     ContactRow.svelte   # one contact row; checkbox, drag handle, group badges, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
     RemoveFieldsModal.svelte # choose photos/birthdays and selected/all scope, then confirm removal
+    VendorCleanupModal.svelte # scan X- fields by vendor, tick fields/prefixes, then confirm removal
     BatchEditModal.svelte # set one field across every selected contact
     GroupEditModal.svelte # add/remove/replace groups across a selection
     DuplicatesModal.svelte # find, compare, merge, or delete duplicate contacts in one file
@@ -78,4 +80,5 @@ examples/
   groups.vcf           # CATEGORIES fixture: ungrouped, single/many, escaped comma, prefix, duplicates
   duplicates.vcf       # duplicate-finder fixture: UID/email/phone/note/chained cases plus non-matches
   media.vcf            # birthday/photo fixture: all date forms, unusual, embedded/link/invalid images
+  vendors.vcf          # vendor-field fixture: Apple, Android, Microsoft, unknown, __proto__, standard fields
 ```

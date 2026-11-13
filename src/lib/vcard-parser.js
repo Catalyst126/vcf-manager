@@ -257,6 +257,37 @@ export function getPropertyName(line) {
   return name.toUpperCase()
 }
 
+/** Split a raw property line into its group prefix, uppercase property name,
+ * and unescaped value. The group prefix is only recognized when it matches
+ * the vCard property-group shape (letters, digits, hyphen, then a dot).
+ * Returns null for a line with no colon. */
+export function parsePropertyLine(line) {
+  const text = String(line ?? '')
+  const colon = text.indexOf(':')
+  if (colon === -1) return null
+  const left = text.slice(0, colon)
+  const semi = left.indexOf(';')
+  const namePart = semi === -1 ? left : left.slice(0, semi)
+  const dot = /^[A-Za-z0-9-]+\./.exec(namePart)
+  const group = dot ? dot[0].slice(0, -1) : ''
+  const name = (dot ? namePart.slice(dot[0].length) : namePart).trim().toUpperCase()
+  return { group, name, value: unescapeValue(text.slice(colon + 1).trim()) }
+}
+
+/** Remove a leading property-group prefix (item1.TEL -> TEL) from a raw line.
+ * The line itself is never removed; lines without a usable prefix are
+ * returned unchanged. */
+export function stripPropertyGroup(line) {
+  const text = String(line ?? '')
+  const colon = text.indexOf(':')
+  if (colon === -1) return text
+  const left = text.slice(0, colon)
+  const semi = left.indexOf(';')
+  const namePart = semi === -1 ? left : left.slice(0, semi)
+  if (!/^[A-Za-z0-9-]+\./.test(namePart)) return text
+  return namePart.replace(/^[A-Za-z0-9-]+\./, '') + left.slice(namePart.length) + text.slice(colon)
+}
+
 /** True when a raw line is a CATEGORIES property, optionally written with a
  * property-group prefix (item1.CATEGORIES:) and/or parameters
  * (CATEGORIES;TYPE=...:). The property name is matched case-insensitively. */

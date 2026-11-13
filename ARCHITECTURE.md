@@ -129,6 +129,13 @@ src/
                        WebP byte sniffing, base64/data-URI decoding, the
                        5 MB display cap, and canonical write/remove helpers.
                        Raw syntax stays in the parser/writer.
+    vendor-fields.js  Pure X- field logic: confident vendor-prefix detection,
+                       scanning into vendor -> property -> line/contact/sample
+                       counts, selection summaries, removal of ticked fields,
+                       and stripping a group prefix used by just one line.
+                       A Map is used for every content-keyed structure, so a
+                       property named __proto__ is ordinary data. Raw line
+                       splitting comes from the parser helpers.
     settings.js       localStorage-backed settings (currently just dragAction).
     download.js       The one DOM-touching helper split out of file-state.js:
                        triggers a browser file-save via a throwaway <a download>.
@@ -166,6 +173,10 @@ src/
     RemoveFieldsModal.svelte  Bulk photo/birthday removal window: unticked by
                         default, selected/all scope, live affected count, and
                         one confirmed store call.
+    VendorCleanupModal.svelte  Bulk vendor-field window: X- fields grouped by
+                        vendor with line/contact counts and samples, unticked
+                        by default, selected/all scope, optional unused-prefix
+                        removal, and one confirmed store call.
     FilePanel.svelte    Per-file list: text + group filters, selection bar,
                          full and selected-only export buttons, file-actions
                          menu, group operations, and the SortableJS instance
@@ -198,6 +209,9 @@ examples/
   media.vcf          Birthday/photo fixture: every accepted date form, an
                       unusual birthday, 2.1/3.0/4.0 embedded photos, a grouped
                       photo, a link, invalid base64, and an SVG.
+  vendors.vcf        Vendor-field fixture: Apple, Android, Microsoft, unknown
+                      X- fields, X-__proto__, and standard fields that must
+                      never be listed.
 ```
 
 ## Parser (`vcard-parser.js`)
@@ -283,6 +297,46 @@ the date input, the No year flag, canvas resizing (longest side 512, white
 background, JPEG quality 0.85), the 10 MB upload cap, and the removal buttons,
 which change the draft and take effect on Save.
 
+## Vendor fields (`vendor-fields.js`)
+
+Vendor cleanup exists because imports often keep fields only one phone OS uses.
+Only property names that start with `X-` can be vendor fields; every standard
+property is ignored, so there is no path in this feature that can remove a
+name, phone, email, address, URL, UID, CATEGORIES, BDAY, or PHOTO line.
+
+- Recognition strips a leading `itemN.` group and parameters, then compares
+  case-insensitively. The confident prefixes are Apple (`X-AB*`, `X-APPLE-*`,
+  `X-ADDRESSBOOKSERVER-*`), Android (`X-ANDROID-*`, `X-PHONETIC-*`), Microsoft
+  (`X-MS-*`), Evolution (`X-EVOLUTION-*`), KDE (`X-KADDRESSBOOK-*`), Mozilla
+  (`X-MOZILLA-*`), and WhatsApp (`X-WA-*`). Any other `X-` name lands in
+  `Unknown (vendor not recognized)`.
+- `scanVendorFields(contacts)` returns `Map vendor -> Map property ->
+  { lines, contacts, samples }`. Samples are whitespace-collapsed, capped at
+  three, and truncated for display. A property present in both `custom` and
+  `unknownLines` is counted once, and modeled `itemN.X-ABLabel` values are
+  reported as Apple `X-ABLABEL` lines.
+- Stored group prefixes (`custom[].group` and `unknownLines`) add one synthetic
+  `Property-group prefixes (item1.)` entry under the unknown vendor. That
+  entry is informational; prefix removal has its own checkbox.
+- `removeVendorFields(contacts, selection)` removes only selected X- fields.
+  Selecting Apple `X-ABLABEL` also clears modeled item labels, because those
+  labels are backed by label lines rather than separate custom entries.
+  Unchanged contacts keep their exact object reference.
+- `removeUnusedGroupPrefixes(contacts)` counts each group on one card. A group
+  used by exactly one line is stripped from that line; a line is never removed.
+  Custom fields lose `group` (set to `''`), and unknown lines go through
+  `stripPropertyGroup()`. Prefix removal runs after field removal, so a group
+  made unused by the removal is cleaned in the same apply.
+- `removeVendorFieldsForContacts(fileId, contactIds, selection,
+  removePrefixes)` is the store adapter: one atomic `files.update`, only
+  changed contacts replaced and marked `edited`, the original `raw` snapshot
+  untouched, the revision bumped once, and one undo step. A null `contactIds`
+  means the whole file; an empty selected scope, an empty selection without
+  prefix removal, or an unknown file is a no-op.
+
+`VendorCleanupModal.svelte` and `FilePanel.svelte` are presentation only. All
+checkboxes start unticked and Apply is disabled until something is selected.
+
 ## State flow
 
 `file-state.js` exports a handful of Svelte stores (`files`, `activeFileId`,
@@ -293,7 +347,8 @@ always go through one of these functions:
 `loadFiles` · `createNewFile` · `createFileFromContacts` · `closeFile` ·
 `setActiveFile` · `updateContact` · `batchCopyToFile` · `batchMoveToFile` ·
 `batchRemove` · `batchSetField` · `setGroupsForSelected` ·
-`addGroupToUngrouped` · `removeMediaFields` · `toggleSelect` ·
+`addGroupToUngrouped` · `removeMediaFields` · `removeVendorFieldsForContacts` ·
+`toggleSelect` ·
 `setManySelected` · `clearSelection` · `countMissingUid` / `addMissingUids` ·
 `mergeContacts` · `removeDuplicateCopies` · `mergeDuplicateGroups` ·
 `requestDrop` / `resolveDrop` · `markExported` ·
@@ -316,6 +371,11 @@ carried a selected line (marking them `edited`), leaves every other contact
 object untouched, bumps the revision once, and therefore creates exactly one
 undo step. A call with nothing ticked, no ids, or an unknown file is a no-op
 and records no history.
+
+`removeVendorFieldsForContacts(fileId, contactIds, selection, removePrefixes)`
+follows the same pattern for vendor cleanup. It applies field removal first
+and unused-prefix removal second inside the same update, so one Apply is one
+undo step. An empty selection with the prefix option off is a no-op.
 
 `createFileFromContacts(name, contacts)` is how the compare feature turns a
 kept-contact list into a real open file. It deep-clones every contact with a
@@ -587,7 +647,9 @@ mode.
   every `file-state.js` mutation directly in Node with `FileReader`/
   `localStorage` stubbed, and (c) manual click-through in the in-app browser.
   v0.15.0's birthday/photo views, editor, bulk-removal window, undo, and
-  export were clicked through that way. Older flows, CSS layout, and actual
+  export were clicked through that way. v0.16.0's vendor-field dialog
+  (grouping, counts, select-all, unknown warning, prefix option, Apply, and
+  undo) was also clicked through that way. Older flows, CSS layout, and actual
   mouse-drag behavior remain review-only, and no automated suite covers them.
 - **Birthday/photo parsing is intentionally narrow.** Only the first BDAY and
   first PHOTO line are displayed, while every matching line is replaced or
@@ -643,7 +705,7 @@ comparison (Alpha/Beta/Gamma), v0.9.1 general contact comparison, v0.10.0
 group management via CATEGORIES, v0.11.0 duplicate finder + merge, v0.12.0
 unsaved-changes warning (revision tokens + close/leave guards), v0.13.0
 undo/redo, v0.14.0 selected-contact export, v0.15.0 birthday + photo editing
-and optional bulk removal. There was
+and optional bulk removal, v0.16.0 vendor-specific X- field cleanup. There was
 no dedicated "fix bugs" version —
 bugs found while building a later version (e.g. the escaping bug the writer's
 own round-trip test caught) were fixed in place rather than deferred.

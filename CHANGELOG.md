@@ -1,5 +1,16 @@
 # Changelog
 
+## v0.16.0
+
+- The file-actions menu has **Vendor fields…**: it scans the file (or the selected contacts) for `X-` fields and groups them by the vendor the prefix belongs to: Apple, Android, Microsoft, Evolution, KDE, Mozilla, WhatsApp, and **Unknown (vendor not recognized)** for everything else.
+- Only confident prefixes are named as a vendor: Apple `X-AB*`, `X-APPLE-*`, `X-ADDRESSBOOKSERVER-*`; Android `X-ANDROID-*`, `X-PHONETIC-*`; Microsoft `X-MS-*`; Evolution `X-EVOLUTION-*`; KDE `X-KADDRESSBOOK-*`; Mozilla `X-MOZILLA-*`; WhatsApp `X-WA-*`. Standard properties are never listed or removed.
+- Each field shows its line count, contact count, and up to three sample values. Property-group prefixes (`item1.`) are counted as one extra informational entry instead of being mistaken for a field.
+- Pick individual fields or **select all** for one vendor; every checkbox starts unticked and nothing changes until **Apply**. Unknown fields show a warning that they may hold data worth keeping, and Apple's `X-ABLabel` selection notes that removing labels can remove custom names such as "Mother".
+- **Remove unused group prefixes (item1.)** strips a prefix only when exactly one line on that card still uses it. A line is never removed by this option; it only loses its `itemN.` part.
+- Removal uses one atomic `files.update`: only contacts that actually change are replaced and marked edited, the pre-edit source snapshot stays unchanged, the file becomes dirty, and one undo step restores everything.
+- Added `examples/vendors.vcf` with Apple, Android, Microsoft, unknown, `X-__proto__`, and standard fields that must never appear in the list.
+- Added `npm run verify` checks for prefix detection, case/parameter/group handling, line and contact counts, deduplication across stores, unknown-vendor grouping, unsafe property names, 5000-contact counting, label removal, prefix counting/removal, store atomicity/undo, bad input, and a 1 MB regex case.
+
 ## v0.15.0
 
 - Expanded contacts now show their **Birthday** and **Photo**.

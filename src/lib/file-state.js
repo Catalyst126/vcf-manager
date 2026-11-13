@@ -9,6 +9,7 @@ import { newId } from './id.js'
 import { hasUid } from './contact-identity.js'
 import { categoriesEqual, combineCategories, getCategories, setCategories } from './categories.js'
 import { removeBirthday, removePhoto } from './media-fields.js'
+import { removeUnusedGroupPrefixes, removeVendorFields } from './vendor-fields.js'
 import * as history from './history.js'
 
 export const MAX_RECOMMENDED_FILES = 5
@@ -27,6 +28,7 @@ export const MUTATING_OPERATIONS = [
   'setGroupsForSelected',
   'addGroupToUngrouped',
   'removeMediaFields',
+  'removeVendorFieldsForContacts',
   'addMissingUids',
   'createFileFromContacts',
   'mergeContacts',
@@ -586,6 +588,41 @@ export function removeMediaFields(fileId, contactIds, options) {
         let next = contact
         if (photos) next = removePhoto(next)
         if (birthdays) next = removeBirthday(next)
+        if (next === contact) return contact
+        changed++
+        return { ...next, edited: true }
+      })
+      if (changed === 0) return current
+      return current.map((f) => (f.id === fileId ? { ...f, contacts, revision: newRevision() } : f))
+    }
+  )
+  return changed
+}
+
+/** Remove ticked vendor fields and/or group prefixes that become unused, in
+ * one atomic files.update. Only contacts that actually change are replaced
+ * (and marked edited); their original raw snapshot is preserved. */
+export function removeVendorFieldsForContacts(fileId, contactIds, selection, removePrefixes) {
+  const selected = selection instanceof Set ? new Set(selection) : new Set(Array.isArray(selection) ? selection : [])
+  const scope = contactIds == null ? null : new Set(Array.isArray(contactIds) ? contactIds : [])
+  const withPrefixes = removePrefixes === true
+  if (!fileId || (selected.size === 0 && !withPrefixes)) return 0
+  if (scope && scope.size === 0) return 0
+
+  let changed = 0
+  commit(
+    () => {
+      const fields = selected.size > 0 ? 'vendor fields' : 'group prefixes'
+      return `Remove ${fields} from ${changed} contact${changed === 1 ? '' : 's'}`
+    },
+    (current) => {
+      const file = current.find((f) => f.id === fileId)
+      if (!file) return current
+      const contacts = file.contacts.map((contact) => {
+        if (scope && !scope.has(contact.id)) return contact
+        let next = contact
+        if (selected.size > 0) next = removeVendorFields([next], selected)[0]
+        if (withPrefixes) next = removeUnusedGroupPrefixes([next])[0]
         if (next === contact) return contact
         changed++
         return { ...next, edited: true }

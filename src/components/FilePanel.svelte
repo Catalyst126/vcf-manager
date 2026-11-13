@@ -7,6 +7,7 @@
   import GroupEditModal from './GroupEditModal.svelte'
   import DuplicatesModal from './DuplicatesModal.svelte'
   import RemoveFieldsModal from './RemoveFieldsModal.svelte'
+  import VendorCleanupModal from './VendorCleanupModal.svelte'
   import {
     requestCloseFile,
     isDirty,
@@ -25,6 +26,7 @@
     setGroupsForSelected,
     addGroupToUngrouped,
     removeMediaFields,
+    removeVendorFieldsForContacts,
   } from '../lib/file-state.js'
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
   import { findDuplicateGroups } from '../lib/duplicates.js'
@@ -50,6 +52,7 @@
   let duplicatesOpen = false
   let duplicateGroupsCount = 0
   let removeFieldsOpen = false
+  let vendorFieldsOpen = false
 
   function exportFile() {
     exportOpenFile(file)
@@ -75,6 +78,7 @@
     duplicatesOpen = false
     duplicateGroupsCount = 0
     removeFieldsOpen = false
+    vendorFieldsOpen = false
   }
   $: if (
     groupFilter &&
@@ -199,6 +203,21 @@
     removeFieldsOpen = false
   }
 
+  function openVendorFields() {
+    uidMenuOpen = false
+    vendorFieldsOpen = true
+  }
+
+  function applyVendorFields(options) {
+    removeVendorFieldsForContacts(
+      file.id,
+      options.contactIds,
+      new Set(options.selection),
+      options.removePrefixes
+    )
+    vendorFieldsOpen = false
+  }
+
   onMount(() => {
     sortable = Sortable.create(listEl, {
       group: { name: DRAG_GROUP, pull: 'clone', put: true },
@@ -297,6 +316,9 @@
           <button class="menu-item" role="menuitem" on:click={openRemoveFields}>
             Remove photos or birthdays…
           </button>
+          <button class="menu-item" role="menuitem" on:click={openVendorFields}>
+            Vendor fields…
+          </button>
           {#if missingUidCount > 0}
             <button class="menu-item" role="menuitem" on:click={doAddMissingUids}>
               Add missing UIDs ({missingUidCount})
@@ -381,6 +403,15 @@
       selectedContacts={selectedFileContacts}
       onApply={applyRemoveFields}
       onCancel={() => (removeFieldsOpen = false)}
+    />
+  {/if}
+
+  {#if vendorFieldsOpen}
+    <VendorCleanupModal
+      fileContacts={file.contacts}
+      selectedContacts={selectedFileContacts}
+      onApply={applyVendorFields}
+      onCancel={() => (vendorFieldsOpen = false)}
     />
   {/if}
 

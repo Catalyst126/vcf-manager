@@ -95,7 +95,9 @@ function listKeys(contact, field) {
   return []
 }
 
-const { parseVCardFile, getPropertyName } = await import('../src/lib/vcard-parser.js')
+const { parseVCardFile, getPropertyName, parsePropertyLine, stripPropertyGroup } = await import(
+  '../src/lib/vcard-parser.js'
+)
 const { serializeVCardFile } = await import('../src/lib/vcard-writer.js')
 const {
   files,
@@ -134,6 +136,7 @@ const {
   redo,
   addGroupToUngrouped,
   removeMediaFields,
+  removeVendorFieldsForContacts,
   MUTATING_OPERATIONS,
 } = await import('../src/lib/file-state.js')
 const history = await import('../src/lib/history.js')
@@ -169,6 +172,16 @@ const {
   isBlankContact,
   NOTE_KEEP_BOTH,
 } = await import('../src/lib/duplicates.js')
+const {
+  UNKNOWN_VENDOR,
+  GROUP_PREFIX_ENTRY,
+  detectVendor,
+  scanVendorFields,
+  vendorSelectionKeys,
+  summarizeVendorSelection,
+  removeVendorFields,
+  removeUnusedGroupPrefixes,
+} = await import('../src/lib/vendor-fields.js')
 
 console.log('\n== parser + writer ==')
 {
@@ -1882,6 +1895,20 @@ console.log('\n== history: undo and redo for every mutating operation ==')
       run: ({ fileId, ids }) => removeMediaFields(fileId, ids, { photos: true, birthdays: true }),
     },
     {
+      name: 'removeVendorFieldsForContacts',
+      label: /^Remove vendor fields from 1 contact$/,
+      setup: async () => {
+        const file = await setupHistoryFile(
+          'history-vendor.vcf',
+          vcard('Vendor One', 'X-ABUID:vendor-one\n') +
+            vcard('Vendor Two', 'X-MS-ID:vendor-two\n')
+        )
+        return { fileId: file.id, ids: [file.contacts[0].id] }
+      },
+      run: ({ fileId, ids }) =>
+        removeVendorFieldsForContacts(fileId, ids, new Set(['Apple|X-ABUID']), false),
+    },
+    {
       name: 'addMissingUids',
       label: /^Add missing UIDs to 2 contacts$/,
       setup: async () => {
@@ -2527,6 +2554,445 @@ console.log('\n== media: count and store removal ==')
   const protoChanged = removeMediaFields(protoFile.id, [protoFile.contacts[0].id], { photos: true, birthdays: true })
   check('removeMediaFields handles __proto__ lines', protoChanged, 1)
   check('removeMediaFields does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+}
+
+console.log('\n== vendor fields: recognition and scanning ==')
+{
+  const vendorText = readFileSync(new NodeURL('../examples/vendors.vcf', import.meta.url), 'utf8')
+  const parsed = parseVCardFile(vendorText)
+  const contacts = parsed.contacts
+  const scan = scanVendorFields(contacts)
+  const [alice, bob, carol, dan] = contacts
+
+  check('vendors fixture has four contacts', contacts.length, 4)
+  check('vendors fixture has no parse warnings', parsed.warnings.length, 0)
+
+  check('detectVendor recognizes Apple X-ABUID', detectVendor('X-ABUID'), 'Apple')
+  check('detectVendor recognizes Apple X-APPLE-', detectVendor('x-apple-uid'), 'Apple')
+  check(
+    'detectVendor recognizes Apple X-ADDRESSBOOKSERVER-',
+    detectVendor('x-addressbookserver-member'),
+    'Apple'
+  )
+  check('detectVendor recognizes Android X-ANDROID-', detectVendor('X-ANDROID-CUSTOM'), 'Android')
+  check('detectVendor recognizes Android X-PHONETIC-', detectVendor('x-phonetic-first-name'), 'Android')
+  check('detectVendor recognizes Microsoft X-MS-', detectVendor('X-MS-IMADDRESS'), 'Microsoft')
+  check('detectVendor recognizes Evolution', detectVendor('X-EVOLUTION-ANNIVERSARY'), 'Evolution')
+  check('detectVendor recognizes KDE', detectVendor('X-KADDRESSBOOK-BIRTHDAY'), 'KDE')
+  check('detectVendor recognizes Mozilla', detectVendor('X-MOZILLA-HTML'), 'Mozilla')
+  check('detectVendor recognizes WhatsApp', detectVendor('X-WA-ID'), 'WhatsApp')
+  check('detectVendor leaves an unknown X- field unknown', detectVendor('X-UNKNOWN-THING'), UNKNOWN_VENDOR)
+  check('detectVendor ignores a standard property', detectVendor('TEL'), '')
+
+  check('Apple fields are grouped under Apple', scan.get('Apple')?.has('X-ABUID'), true)
+  check('Apple labels are listed', scan.get('Apple')?.has('X-ABLABEL'), true)
+  check('Android fields are grouped under Android', scan.get('Android')?.has('X-ANDROID-CUSTOM'), true)
+  check('Android phonetic fields are listed', scan.get('Android')?.has('X-PHONETIC-FIRST-NAME'), true)
+  check('Microsoft fields are grouped under Microsoft', scan.get('Microsoft')?.has('X-MS-IMADDRESS'), true)
+  check('the unknown vendor group is named exactly', UNKNOWN_VENDOR, 'Unknown (vendor not recognized)')
+  check('an unrecognized X- field is listed as unknown', scan.get(UNKNOWN_VENDOR)?.has('X-SUPERAPP-ID'), true)
+  check('an X-__proto__ field is listed as unknown', scan.get(UNKNOWN_VENDOR)?.has('X-__PROTO__'), true)
+
+  const standardNames = [
+    'VERSION', 'FN', 'N', 'ORG', 'TITLE', 'NOTE', 'TEL', 'EMAIL', 'ADR', 'URL',
+    'UID', 'CATEGORIES', 'BDAY', 'PHOTO', 'REV', 'PRODID', 'KIND', 'MEMBER',
+    'NICKNAME', 'ROLE', 'GEO', 'TZ', 'LOGO', 'SOUND', 'KEY',
+  ]
+  check(
+    'standard properties are never listed',
+    [...scan.values()].every((props) => standardNames.every((name) => !props.has(name))),
+    true
+  )
+
+  const apple = scan.get('Apple')
+  check('X-ABUID line count is one', apple.get('X-ABUID')?.lines, 1)
+  check('X-ABUID contact count is one', apple.get('X-ABUID')?.contacts, 1)
+  check('the modeled and grouped X-ABLabel lines are both counted', apple.get('X-ABLABEL')?.lines, 2)
+  check('samples are capped at three', apple.get('X-ABLABEL')?.samples.length <= 3, true)
+  check('group prefixes are counted as one extra entry', scan.get(UNKNOWN_VENDOR)?.has(GROUP_PREFIX_ENTRY), true)
+  check('the group-prefix entry counts every prefixed line', scan.get(UNKNOWN_VENDOR)?.get(GROUP_PREFIX_ENTRY)?.lines, 3)
+  check(
+    'the group-prefix samples name the prefixes',
+    scan.get(UNKNOWN_VENDOR)?.get(GROUP_PREFIX_ENTRY)?.samples.includes('item2.'),
+    true
+  )
+
+  const many = plainContact({
+    custom: ['A', 'B', 'C', 'D'].map((letter) => ({
+      id: `x-${letter}`,
+      key: `X-MOZILLA-${letter}`,
+      value: `value-${letter}`,
+    })),
+  })
+  const manyScan = scanVendorFields([many]).get('Mozilla')
+  check('the scan aggregates several fields of one vendor', manyScan.size, 4)
+  check('the scan keeps at most three samples', manyScan.get('X-MOZILLA-A')?.samples.length, 1)
+  const manyLines = manyScan.get('X-MOZILLA-A')
+  check('the scan samples the first values', manyLines?.samples[0], 'value-A')
+
+  const selectionKeys = vendorSelectionKeys(scan, 'Apple')
+  check('vendorSelectionKeys lists selectable Apple fields', selectionKeys.includes('Apple|X-ABUID'), true)
+  check(
+    'vendorSelectionKeys excludes the group-prefix entry',
+    selectionKeys.every((key) => !key.endsWith(`|${GROUP_PREFIX_ENTRY}`)),
+    true
+  )
+
+  const summary = summarizeVendorSelection(contacts, new Set(['Apple|X-ABUID', 'Android|X-ANDROID-CUSTOM']))
+  check('summary counts the selected lines', summary.lines, 2)
+  check('summary counts distinct contacts', summary.contacts, 2)
+  const oneContact = summarizeVendorSelection(contacts, new Set(['Apple|X-ABUID', 'Apple|X-ABDATE']))
+  check('summary does not double-count one contact', oneContact.contacts, 1)
+  const emptySummary = summarizeVendorSelection(contacts, new Set())
+  check('an empty selection summarizes zero lines', emptySummary.lines, 0)
+  check('an empty selection summarizes zero contacts', emptySummary.contacts, 0)
+
+  check('the fixture keeps item1.TEL as a normal phone', alice.tel.some((t) => t.value === '+1 555 0101'), true)
+  check('the fixture keeps item1.EMAIL as a normal email', bob.email[0]?.value === 'bob@example.com', true)
+  check('the fixture keeps URL as a normal URL field', alice.url[0]?.value === 'https://example.com/alice', true)
+}
+
+console.log('\n== vendor fields: removal and prefixes ==')
+{
+  const parsed = parseVCardFile(
+    readFileSync(new NodeURL('../examples/vendors.vcf', import.meta.url), 'utf8')
+  )
+  const contacts = parsed.contacts
+  const [alice, bob, carol, dan] = contacts
+
+  const uidRemoved = removeVendorFields(contacts, new Set(['Apple|X-ABUID']))
+  const aliceAfter = uidRemoved[0]
+  check(
+    'removal removes only the ticked field',
+    aliceAfter.custom.some((x) => x.key === 'X-ABUID'),
+    false
+  )
+  check(
+    'removal keeps other fields of the same vendor',
+    aliceAfter.custom.some((x) => x.key === 'X-ABDATE'),
+    true
+  )
+  check('removal keeps the standard phone fields', aliceAfter.tel.length, 2)
+  check('removal keeps the standard email field', aliceAfter.email[0]?.value, 'alice@example.com')
+  check('removal leaves an unselected contact as the same object', uidRemoved[1], bob)
+  check('removal does not mutate the original contact', alice.custom.some((x) => x.key === 'X-ABUID'), true)
+  check('an empty selection returns the same contacts array', removeVendorFields(contacts, new Set()), contacts)
+
+  const labelsRemoved = removeVendorFields(contacts, new Set(['Apple|X-ABLABEL']))[0]
+  check(
+    'removing X-ABLabel clears the modeled label',
+    labelsRemoved.tel.find((t) => t.value === '+1 555 0101')?.label === undefined,
+    true
+  )
+  check(
+    'removing X-ABLabel removes the custom label line',
+    labelsRemoved.custom.some((x) => x.key === 'X-ABLABEL'),
+    false
+  )
+  check('removing X-ABLabel keeps the phone line', labelsRemoved.tel.length, 2)
+
+  const prefixKept = removeUnusedGroupPrefixes([alice])[0]
+  check(
+    'a prefix used by two lines is kept',
+    prefixKept.custom.find((x) => x.key === 'X-ABDATE')?.group,
+    'item2'
+  )
+  check('a prefix used by one line is stripped', prefixKept.unknownLines.includes('BDAY:1980-04-12'), true)
+  check('prefix removal never removes a line', prefixKept.unknownLines.length, alice.unknownLines.length)
+  check(
+    'untouched lines keep their text',
+    prefixKept.unknownLines.includes('CATEGORIES:Family,Friends'),
+    true
+  )
+
+  const labelThenPrefix = removeUnusedGroupPrefixes(
+    removeVendorFields([alice], new Set(['Apple|X-ABLABEL']))
+  )[0]
+  check(
+    'removing the label makes its group prefix unused',
+    labelThenPrefix.custom.find((x) => x.key === 'X-ABDATE')?.group,
+    ''
+  )
+  check(
+    'prefix removal keeps the remaining grouped field',
+    labelThenPrefix.custom.some((x) => x.key === 'X-ABDATE'),
+    true
+  )
+  check(
+    'prefix removal keeps every line on the card',
+    labelThenPrefix.unknownLines.length,
+    alice.unknownLines.length
+  )
+
+  const noPrefix = plainContact({ custom: [{ id: 'x-a', key: 'X-FOO', value: 'v' }] })
+  check('a prefix-free contact is returned unchanged', removeUnusedGroupPrefixes([noPrefix])[0], noPrefix)
+
+  const parseCase = parseVCardFile(
+    vcard(
+      'Case Person',
+      'ITEM7.X-WA-ID;TYPE=HOME:wa-1\nitem8.X-ms-imaddress:sip:case@example.com\n'
+    )
+  ).contacts[0]
+  const caseScan = scanVendorFields([parseCase])
+  check('property names compare without case', caseScan.get('WhatsApp')?.has('X-WA-ID'), true)
+  check(
+    'a parameterized grouped X- line is recognized',
+    caseScan.get('Microsoft')?.has('X-MS-IMADDRESS'),
+    true
+  )
+
+  const customOnly = parseVCardFile(vcard('Double Count', 'X-KEEP:one\n')).contacts[0]
+  const doubleScan = scanVendorFields([customOnly])
+  check('an X- field is counted once', doubleScan.get(UNKNOWN_VENDOR)?.get('X-KEEP')?.lines, 1)
+  check(
+    'an X- field is not also kept as an unknown line',
+    customOnly.unknownLines.filter((line) => line.startsWith('X-')).length,
+    0
+  )
+  const duplicated = plainContact({
+    custom: [{ id: 'x-dup', key: 'X-DUP', value: 'same' }],
+    unknownLines: ['X-DUP:same'],
+  })
+  check(
+    'the same X- field in both stores is not counted twice',
+    scanVendorFields([duplicated]).get(UNKNOWN_VENDOR)?.get('X-DUP')?.lines,
+    1
+  )
+
+  const proto = removeVendorFields([dan], new Set([`${UNKNOWN_VENDOR}|X-__PROTO__`]))[0]
+  check(
+    'X-__proto__ can be removed',
+    proto.custom.some((x) => x.key.toUpperCase() === 'X-__PROTO__'),
+    false
+  )
+  check(
+    'removing X-__proto__ keeps the other unknown field',
+    proto.custom.some((x) => x.key === 'X-SUPERAPP-ID'),
+    true
+  )
+  check('vendor field handling does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+
+  const protoGroup = plainContact({
+    custom: [{ id: 'x-proto-group', key: 'X-PROTO', group: '__proto__', value: 'v' }],
+  })
+  check(
+    'a __proto__ group does not break prefix removal',
+    removeUnusedGroupPrefixes([protoGroup])[0].custom[0].group,
+    '__proto__'
+  )
+  check('prefix handling does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
+
+  const odd = plainContact({
+    custom: [{ id: 'x-odd', key: 'X-ODD<&>"', value: '<script>alert(1)</script>' }],
+  })
+  const oddScan = scanVendorFields([odd])
+  check('an odd vendor property name is recognized', oddScan.get(UNKNOWN_VENDOR)?.has('X-ODD<&>"'), true)
+  check(
+    'an odd sample value stays plain text',
+    oddScan.get(UNKNOWN_VENDOR)?.get('X-ODD<&>"')?.samples[0],
+    '<script>alert(1)</script>'
+  )
+
+  check('scanVendorFields tolerates null', scanVendorFields(null).size, 0)
+  check('scanVendorFields tolerates an empty list', scanVendorFields([]).size, 0)
+  check('scanVendorFields ignores a null contact', scanVendorFields([null]).size, 0)
+  check('removeVendorFields tolerates null', removeVendorFields(null, new Set()).length, 0)
+  check('removeUnusedGroupPrefixes tolerates null', removeUnusedGroupPrefixes(null).length, 0)
+  check('an empty contact scans to nothing', scanVendorFields([plainContact()]).size, 0)
+
+  const hugeValue = 'x'.repeat(1024 * 1024)
+  const hugeContact = plainContact({
+    custom: [{ id: 'x-huge', key: 'X-HUGE', value: hugeValue }],
+  })
+  const hugeStart = Date.now()
+  const hugeScan = scanVendorFields([hugeContact])
+  check('a 1 MB vendor value is scanned', hugeScan.get(UNKNOWN_VENDOR)?.get('X-HUGE')?.lines, 1)
+  check('a 1 MB vendor value is scanned quickly', Date.now() - hugeStart < 2000, true)
+  check(
+    'a 1 MB sample is truncated for display',
+    hugeScan.get(UNKNOWN_VENDOR)?.get('X-HUGE')?.samples[0].length <= 121,
+    true
+  )
+
+  const hugeLine = `item1.${'X'.repeat(1024 * 1024)}:v`
+  const stripStart = Date.now()
+  check('the prefix regex strips a 1 MB property line', stripPropertyGroup(hugeLine).startsWith('XXXX'), true)
+  check('the prefix regex is fast on a 1 MB line', Date.now() - stripStart < 2000, true)
+  check('a line without a prefix is unchanged', stripPropertyGroup('TEL:+1 555 0100'), 'TEL:+1 555 0100')
+  check('a line without a colon is unchanged', stripPropertyGroup('not a vcard line'), 'not a vcard line')
+  check(
+    'parsePropertyLine exposes group, name and value',
+    JSON.stringify(parsePropertyLine('item1.TEL;TYPE=CELL:+1 555 0100')),
+    JSON.stringify({ group: 'item1', name: 'TEL', value: '+1 555 0100' })
+  )
+
+  const manyContacts = []
+  for (let i = 0; i < 5000; i++) {
+    manyContacts.push(
+      plainContact({
+        id: `c-${i}`,
+        custom: [{ id: `x-${i}`, key: `X-VENDOR-${i % 5}`, value: `value-${i}` }],
+      })
+    )
+  }
+  const manyStart = Date.now()
+  const bigScan = scanVendorFields(manyContacts)
+  check('5000 contacts are scanned', bigScan.get(UNKNOWN_VENDOR)?.get('X-VENDOR-0')?.lines, 1000)
+  check('5000 contacts scan in under 2 seconds', Date.now() - manyStart < 2000, true)
+
+  const cleanupSelection = new Set([
+    'Apple|X-ABUID',
+    'Android|X-ANDROID-CUSTOM',
+    'Microsoft|X-MS-IMADDRESS',
+    `${UNKNOWN_VENDOR}|X-SUPERAPP-ID`,
+  ])
+  const cleaned = removeUnusedGroupPrefixes(removeVendorFields(contacts, cleanupSelection))
+  const cleanedText = serializeVCardFile(cleaned)
+  const reparsed = parseVCardFile(cleanedText).contacts
+  check('the export drops a removed field', cleanedText.includes('X-ABUID'), false)
+  check('the export keeps an unticked field', cleanedText.includes('X-PHONETIC-FIRST-NAME'), true)
+  check('the export keeps the standard phone line', cleanedText.includes('TEL;TYPE=CELL:+1 555 0100'), true)
+  check('the export keeps the standard email line', cleanedText.includes('EMAIL;TYPE=HOME:alice@example.com'), true)
+  check('the round trip keeps the remaining Apple field', reparsed[0].custom.some((x) => x.key === 'X-ABDATE'), true)
+  check(
+    'the round trip keeps CATEGORIES',
+    reparsed[0].unknownLines.some((line) => line.startsWith('CATEGORIES')),
+    true
+  )
+  check('the round trip keeps every phone', reparsed[0].tel.length, 2)
+}
+
+console.log('\n== vendor fields: store removal ==')
+{
+  const vendorText = readFileSync(new NodeURL('../examples/vendors.vcf', import.meta.url), 'utf8')
+
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+  await loadFiles([new FakeFile('vendors-store.vcf', vendorText)])
+  const file = get(files).find((f) => f.name === 'vendors-store.vcf')
+  const [alice, bob, carol, dan] = file.contacts
+  const rawAlice = alice.raw
+  history.clear()
+
+  let notifications = 0
+  const unsubscribe = files.subscribe(() => notifications++)
+  notifications = 0
+  const changed = removeVendorFieldsForContacts(
+    file.id,
+    [alice.id, bob.id],
+    new Set(['Apple|X-ABUID']),
+    false
+  )
+  unsubscribe()
+
+  const after = get(files).find((f) => f.id === file.id)
+  const afterAlice = after.contacts.find((c) => c.id === alice.id)
+  const afterBob = after.contacts.find((c) => c.id === bob.id)
+  const afterCarol = after.contacts.find((c) => c.id === carol.id)
+
+  check('removeVendorFieldsForContacts reports changed contacts', changed, 1)
+  check('removeVendorFieldsForContacts performs one files update', notifications, 1)
+  check(
+    'removeVendorFieldsForContacts removes the ticked field',
+    afterAlice.custom.some((x) => x.key === 'X-ABUID'),
+    false
+  )
+  check('removeVendorFieldsForContacts marks the contact edited', afterAlice.edited, true)
+  check('removeVendorFieldsForContacts keeps the original raw snapshot', afterAlice.raw, rawAlice)
+  check('removeVendorFieldsForContacts leaves an unchanged scoped contact alone', afterBob, bob)
+  check('removeVendorFieldsForContacts leaves an out-of-scope contact alone', afterCarol, carol)
+  check('removeVendorFieldsForContacts makes the file dirty', isDirty(after), true)
+  check('removeVendorFieldsForContacts creates one undo step', history.canUndo(), true)
+  undo()
+  check(
+    'undo restores the removed vendor field',
+    get(files)
+      .find((f) => f.id === file.id)
+      .contacts.find((c) => c.id === alice.id)
+      .custom.some((x) => x.key === 'X-ABUID'),
+    true
+  )
+  redo()
+  check(
+    'redo removes the vendor field again',
+    get(files)
+      .find((f) => f.id === file.id)
+      .contacts.find((c) => c.id === alice.id)
+      .custom.some((x) => x.key === 'X-ABUID'),
+    false
+  )
+
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+  await loadFiles([new FakeFile('vendors-prefix.vcf', vendorText)])
+  const prefixFile = get(files).find((f) => f.name === 'vendors-prefix.vcf')
+  const prefixAlice = prefixFile.contacts[0]
+  const beforeLines = prefixAlice.unknownLines.length
+  const prefixChanged = removeVendorFieldsForContacts(
+    prefixFile.id,
+    [prefixAlice.id],
+    new Set(['Apple|X-ABLABEL']),
+    true
+  )
+  const prefixAfter = get(files)
+    .find((f) => f.id === prefixFile.id)
+    .contacts.find((c) => c.id === prefixAlice.id)
+  check('prefix removal in the store reports the changed contact', prefixChanged, 1)
+  check(
+    'prefix removal clears the modeled label',
+    prefixAfter.tel.find((t) => t.value === '+1 555 0101')?.label === undefined,
+    true
+  )
+  check(
+    'prefix removal strips the now-unused group',
+    prefixAfter.custom.find((x) => x.key === 'X-ABDATE')?.group,
+    ''
+  )
+  check('prefix removal never removes a line in the store', prefixAfter.unknownLines.length, beforeLines)
+  check('prefix removal keeps the phone', prefixAfter.tel.length, 2)
+
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+  await loadFiles([new FakeFile('vendors-all.vcf', vendorText)])
+  const allFile = get(files).find((f) => f.name === 'vendors-all.vcf')
+  check(
+    'a null contact scope applies to all contacts',
+    removeVendorFieldsForContacts(
+      allFile.id,
+      null,
+      new Set(['Apple|X-ABUID', 'Android|X-ANDROID-CUSTOM']),
+      false
+    ),
+    2
+  )
+  check(
+    'an empty selected scope is a no-op',
+    removeVendorFieldsForContacts(allFile.id, [], new Set(['Microsoft|X-MS-IMADDRESS']), false),
+    0
+  )
+  check(
+    'an empty selection without prefix removal is a no-op',
+    removeVendorFieldsForContacts(allFile.id, null, new Set(), false),
+    0
+  )
+  check(
+    'a null selection without prefix removal is a no-op',
+    removeVendorFieldsForContacts(allFile.id, null, null, false),
+    0
+  )
+  check(
+    'an unknown file is a no-op',
+    removeVendorFieldsForContacts('missing-vendor-file', null, new Set(['Apple|X-ABUID']), false),
+    0
+  )
+  const prefixOnly = removeVendorFieldsForContacts(allFile.id, [allFile.contacts[0].id], new Set(), true)
+  check('prefix-only removal reports the changed contact', prefixOnly, 1)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

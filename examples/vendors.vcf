@@ -1,0 +1,54 @@
+BEGIN:VCARD
+VERSION:3.0
+FN:Alice Apple
+N:Apple;Alice;;;
+ORG:Apple Example
+TITLE:Owner
+NOTE:Standard fields on this card must never appear in the vendor list.
+TEL;TYPE=CELL:+1 555 0100
+item1.TEL;TYPE=CELL:+1 555 0101
+item1.X-ABLabel:Mother
+EMAIL;TYPE=HOME:alice@example.com
+ADR;TYPE=HOME:;;1 Apple Way;Springfield;IL;62704;USA
+URL:https://example.com/alice
+UID:apple-card-1
+X-ABUID:apple-card-1
+item2.X-ABDATE:2019-06-01
+item2.X-ABLabel:Anniversary
+item3.BDAY:1980-04-12
+CATEGORIES:Family,Friends
+REV:2024-01-01T00:00:00Z
+PRODID:-//Apple Inc.//iOS//EN
+NICKNAME:Ally
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Bob Android
+N:Android;Bob;;;
+TEL;TYPE=CELL:+1 555 0200
+EMAIL:bob@example.com
+X-ANDROID-CUSTOM:vnd.android.cursor.item/nickname;Bob;1
+X-PHONETIC-FIRST-NAME:Bobb
+X-PHONETIC-LAST-NAME:Android
+UID:android-card-1
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Carol Microsoft
+N:Microsoft;Carol;;;
+ORG:Contoso
+TEL;TYPE=WORK:+1 555 0300
+EMAIL:carol@contoso.example
+X-MS-IMADDRESS:sip:carol@contoso.example
+X-MS-OL-DEFAULT-POSTAL-ADDRESS:1234567890
+UID:microsoft-card-1
+END:VCARD
+BEGIN:VCARD
+VERSION:3.0
+FN:Dan Unknown
+N:Unknown;Dan;;;
+EMAIL:dan@example.com
+X-SUPERAPP-ID:super-123
+X-__proto__:harmless value
+UID:unknown-card-1
+END:VCARD
