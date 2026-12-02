@@ -196,7 +196,14 @@ export function checkVcardText(rawText) {
         }
       }
 
-      if (!hasFn) add('error', 'missing-fn', current.beginLine, current.index, 'The card has no FN line.')
+      if (!hasFn) {
+        if (current.version === '2.1') {
+          // FN is optional in vCard 2.1; N carries the name.
+          add('warning', 'missing-fn', current.beginLine, current.index, 'The card has no FN line.')
+        } else {
+          add('error', 'missing-fn', current.beginLine, current.index, 'The card has no FN line.')
+        }
+      }
       if (current.version === '3.0' && !hasN) {
         add('warning', 'missing-n', current.beginLine, current.index, 'The vCard 3.0 card has no N line.')
       }

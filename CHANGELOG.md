@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Replaced the `cozy-vcard` dependency with a hand-written parser for FN/N/ORG/TITLE/NOTE/NICKNAME that honors quoted parameters, quoted-printable/CHARSET, escaped semicolons and BOMs, and never drops a card. Unknown parameters, extra N/ADR components and multi-part ORG are now preserved, a synthesized FN is display-only, and every written value is escaped (including CR). The export check also validates photo base64 and photo MIME, and a failed check always pauses the download.
+
 ## v0.19.0
 
 - The file-actions menu has **Convert vendor fields…**. Choose the selected contacts or the whole file, tick one or more rules, preview every change, then apply. Every rule is ticked by default and each one shows its change and contact count.

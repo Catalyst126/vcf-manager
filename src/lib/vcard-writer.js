@@ -8,7 +8,7 @@
 // passed through here. PHOTO is the one exception, because 3.0 and 4.0 spell
 // an embedded photo differently. No property is ever silently dropped.
 
-import { getPropertyName, parsePhotoLine, parsePropertyLine } from './vcard-parser.js'
+import { getPropertyName, parsePhotoLine, parsePropertyLine, stripPropertyGroup } from './vcard-parser.js'
 
 const CRLF = '\r\n'
 const FOLD_WIDTH = 75 // octets per physical line, including the leading space
@@ -17,10 +17,28 @@ const FOLD_WIDTH = 75 // octets per physical line, including the leading space
 
 function escapeValue(value) {
   return String(value ?? '')
+    .replace(/\r\n?/g, '\n')
     .replace(/\\/g, '\\\\')
     .replace(/\n/g, '\\n')
     .replace(/,/g, '\\,')
     .replace(/;/g, '\\;')
+}
+
+/** A parameter value is emitted bare only when it is an RFC token; anything
+ * else (including a converted CJK label) is a quoted-string. */
+function formatParamValue(value, strict = false) {
+  const text = String(value ?? '').replace(/\r\n?|\n/g, ' ')
+  const needsQuote = strict ? !/^[A-Za-z0-9-]+$/.test(text) : /[;:,"]/.test(text) || text !== text.trim()
+  if (needsQuote) {
+    return `"${text.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
+  }
+  return text
+}
+
+function extraParams(params) {
+  return (Array.isArray(params) ? params : [])
+    .filter((param) => param && param.name)
+    .map((param) => `${param.name}=${formatParamValue(param.value)}`)
 }
 
 /** Serialize group names as one CATEGORIES line, escaping each name so a
@@ -56,7 +74,7 @@ function joinComponents(parts) {
 
 function typeTokens(typeStr) {
   return String(typeStr ?? '')
-    .split(/[,;]/)
+    .split(',')
     .map((t) => {
       const token = t.trim()
       if (!token) return ''
@@ -68,23 +86,25 @@ function typeTokens(typeStr) {
     .filter(Boolean)
 }
 
-function formatFieldParams(key, typeStr, version, value) {
+function formatFieldParams(key, typeStr, version, value, params = []) {
   const tokens = typeTokens(typeStr)
-  if (version !== '4.0') return tokens.length ? `TYPE=${tokens.join(',')}` : ''
-
-  const kept = []
-  let pref = false
-  for (const token of tokens) {
-    if (token === 'PREF') pref = true
-    else if (key === 'EMAIL' && token === 'INTERNET') continue
-    else kept.push(token)
+  const out = []
+  if (version !== '4.0') {
+    if (tokens.length) out.push(`TYPE=${tokens.map((token) => formatParamValue(token, true)).join(',')}`)
+  } else {
+    const kept = []
+    let pref = false
+    for (const token of tokens) {
+      if (token === 'PREF') pref = true
+      else if (key === 'EMAIL' && token === 'INTERNET') continue
+      else kept.push(token)
+    }
+    if (kept.length) out.push(`TYPE=${kept.map((token) => formatParamValue(token, true)).join(',')}`)
+    if (pref) out.push('PREF=1')
+    if (key === 'TEL' && /^tel:/i.test(String(value ?? ''))) out.push('VALUE=uri')
   }
-
-  const params = []
-  if (kept.length) params.push(`TYPE=${kept.join(',')}`)
-  if (pref) params.push('PREF=1')
-  if (key === 'TEL' && /^tel:/i.test(String(value ?? ''))) params.push('VALUE=uri')
-  return params.join(';')
+  out.push(...extraParams(params))
+  return out.join(';')
 }
 
 function utf8Length(ch) {
@@ -187,17 +207,57 @@ function base64FromBytes(bytes) {
   return out
 }
 
-function decodeQuotedPrintableText(value, charset) {
-  const bytes = quotedPrintableBytes(value)
-  try {
-    return new TextDecoder(charset || 'utf-8', { fatal: false }).decode(bytes)
-  } catch {
-    try {
-      return new TextDecoder('utf-8', { fatal: false }).decode(bytes)
-    } catch {
-      return value
+/** Percent-decode a non-base64 data-URI payload to bytes. */
+function percentDecodeBytes(value) {
+  const text = String(value ?? '')
+  const bytes = []
+  const encoder = new TextEncoder()
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '%' && /^[0-9A-Fa-f]{2}$/.test(text.slice(i + 1, i + 3))) {
+      bytes.push(parseInt(text.slice(i + 1, i + 3), 16))
+      i += 2
+      continue
     }
+    for (const byte of encoder.encode(text[i])) bytes.push(byte)
   }
+  return new Uint8Array(bytes)
+}
+
+function stripQuotes(value) {
+  const text = String(value ?? '').trim()
+  return text.length >= 2 && text[0] === '"' && text[text.length - 1] === '"' ? text.slice(1, -1) : text
+}
+
+/** Decode a QP value, escaping only the characters produced by hex escapes so
+ * literal separators (commas in CATEGORIES) keep their syntax meaning. */
+function decodeQuotedPrintableValue(value, charset) {
+  const out = []
+  let pending = []
+  const flush = () => {
+    if (!pending.length) return
+    let text
+    try {
+      text = new TextDecoder(stripQuotes(charset) || 'utf-8', { fatal: false }).decode(new Uint8Array(pending))
+    } catch {
+      text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(pending))
+    }
+    out.push(escapeValue(text))
+    pending = []
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (value[i] === '=' && i + 2 < value.length) {
+      const hex = value.slice(i + 1, i + 3)
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        pending.push(parseInt(hex, 16))
+        i += 2
+        continue
+      }
+    }
+    flush()
+    out.push(value[i])
+  }
+  flush()
+  return out.join('')
 }
 
 function convertPhotoLine(line, version, sourceVersion) {
@@ -223,7 +283,10 @@ function convertPhotoLine(line, version, sourceVersion) {
     if (comma !== -1) {
       const header = value.slice(5, comma)
       const mime = header.split(';')[0].trim() || 'image/jpeg'
-      const base64 = value.slice(comma + 1).replace(/\s+/g, '')
+      const payload = value.slice(comma + 1)
+      const base64 = /;base64(?:;|$)/i.test(header)
+        ? payload.replace(/\s+/g, '')
+        : base64FromBytes(percentDecodeBytes(payload))
       return `${group}PHOTO;ENCODING=b;TYPE=${typeForPhotoMime(mime)}:${base64}`
     }
   }
@@ -258,7 +321,7 @@ function convertQuotedPrintableLine(line) {
       continue
     }
     if (key === 'CHARSET') {
-      charset = value
+      charset = stripQuotes(value)
       changed = true
       continue
     }
@@ -266,9 +329,9 @@ function convertQuotedPrintableLine(line) {
   }
 
   if (!changed) return line
-  const value = quotedPrintable ? decodeQuotedPrintableText(line.slice(colon + 1), charset) : line.slice(colon + 1)
+  const value = quotedPrintable ? decodeQuotedPrintableValue(line.slice(colon + 1), charset) : line.slice(colon + 1)
   const head = left.slice(0, semi) + (kept.length ? `;${kept.join(';')}` : '')
-  return `${head}:${value.replace(/\r\n|\r|\n/g, '\\n')}`
+  return `${head}:${value}`
 }
 
 /** Convert one verbatim unknown line to the target version. Kept next to the
@@ -283,6 +346,15 @@ export function convertUnknownLine(line, version, sourceVersion = '') {
 }
 
 function serializeContact(contact, version) {
+  const source = contact && typeof contact === 'object' ? contact : {}
+  const n = source.n && typeof source.n === 'object' ? source.n : {}
+  const tel = Array.isArray(source.tel) ? source.tel : []
+  const email = Array.isArray(source.email) ? source.email : []
+  const adr = Array.isArray(source.adr) ? source.adr : []
+  const url = Array.isArray(source.url) ? source.url : []
+  const custom = Array.isArray(source.custom) ? source.custom : []
+  const unknownLines = Array.isArray(source.unknownLines) ? source.unknownLines : []
+
   const out = ['BEGIN:VCARD', `VERSION:${version}`]
 
   // Group prefixes are syntax glue, not data: each labeled field gets a fresh
@@ -292,44 +364,48 @@ function serializeContact(contact, version) {
   const nextGroup = () => `item${++groupSeq}`
   const customGroups = new Map()
 
-  function pushField(key, typeStr, value, label) {
+  function pushField(key, typeStr, value, label, params) {
     const group = label ? nextGroup() : ''
-    out.push(propertyLine(key, formatFieldParams(key, typeStr, version, value), value, group))
+    out.push(propertyLine(key, formatFieldParams(key, typeStr, version, value, params), value, group))
     if (label) out.push(propertyLine('X-ABLabel', null, escapeValue(label), group))
   }
 
-  out.push(propertyLine('FN', null, escapeValue(contact.fn)))
-  out.push(
-    propertyLine(
-      'N',
-      null,
-      joinComponents([contact.n.family, contact.n.given, contact.n.additional, contact.n.prefix, contact.n.suffix])
-    )
-  )
-  if (contact.nickname) out.push(propertyLine('NICKNAME', null, escapeValue(contact.nickname)))
-  if (contact.org) out.push(propertyLine('ORG', null, escapeValue(contact.org)))
-  if (contact.title) out.push(propertyLine('TITLE', null, escapeValue(contact.title)))
+  if (!source.fnSynthesized) out.push(propertyLine('FN', null, escapeValue(source.fn)))
+  if (source.nRawLine) out.push(foldLine(stripPropertyGroup(source.nRawLine)))
+  else out.push(propertyLine('N', null, joinComponents([n.family, n.given, n.additional, n.prefix, n.suffix])))
+  if (source.nickname) out.push(propertyLine('NICKNAME', null, escapeValue(source.nickname)))
+  if (source.orgRawLine) out.push(foldLine(stripPropertyGroup(source.orgRawLine)))
+  else if (source.org) out.push(propertyLine('ORG', null, escapeValue(source.org)))
+  if (source.title) out.push(propertyLine('TITLE', null, escapeValue(source.title)))
 
-  for (const t of contact.tel) pushField('TEL', t.type, escapeValue(t.value), t.label)
-  for (const e of contact.email) pushField('EMAIL', e.type, escapeValue(e.value), e.label)
-  for (const a of contact.adr) {
-    const value = joinComponents([a.poBox, a.ext, a.street, a.city, a.region, a.postalCode, a.country])
-    pushField('ADR', a.type, value, a.label)
+  for (const t of tel) pushField('TEL', t?.type, escapeValue(t?.value), t?.label, t?.params)
+  for (const e of email) pushField('EMAIL', e?.type, escapeValue(e?.value), e?.label, e?.params)
+  for (const a of adr) {
+    if (a?.rawLine) {
+      const group = a.label ? nextGroup() : ''
+      const raw = stripPropertyGroup(a.rawLine)
+      out.push(foldLine(group ? `${group}.${raw}` : raw))
+      if (a.label) out.push(propertyLine('X-ABLabel', null, escapeValue(a.label), group))
+      continue
+    }
+    const value = joinComponents([a?.poBox, a?.ext, a?.street, a?.city, a?.region, a?.postalCode, a?.country])
+    pushField('ADR', a?.type, value, a?.label, a?.params)
   }
-  for (const u of contact.url) pushField('URL', u.type, escapeValue(u.value), u.label)
-  if (contact.note) out.push(propertyLine('NOTE', null, escapeValue(contact.note)))
+  for (const u of url) pushField('URL', u?.type, escapeValue(u?.value), u?.label, u?.params)
+  if (source.note) out.push(propertyLine('NOTE', null, escapeValue(source.note)))
 
-  for (const x of contact.custom) {
+  for (const x of custom) {
     let group = ''
     if (x.group) {
       if (!customGroups.has(x.group)) customGroups.set(x.group, nextGroup())
       group = customGroups.get(x.group)
     }
-    out.push(propertyLine(x.key, null, escapeValue(x.value), group))
+    const params = extraParams(x.params).join(';')
+    out.push(propertyLine(x.key, params || null, escapeValue(x.value), group))
   }
 
-  for (const rawLine of contact.unknownLines ?? []) {
-    const converted = convertUnknownLine(rawLine, version, contact.sourceVersion)
+  for (const rawLine of unknownLines) {
+    const converted = convertUnknownLine(rawLine, version, source.sourceVersion)
     if (converted === null) continue
     out.push(foldLine(converted))
   }

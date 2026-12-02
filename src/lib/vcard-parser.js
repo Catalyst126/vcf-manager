@@ -1,50 +1,117 @@
 // vcard-parser.js
-// Wrapper that normalizes vCard 2.1 / 3.0 / 4.0 source files into one internal
-// contact model. Uses cozy-vcard for the well-behaved simple fields (FN, N,
-// ORG, TITLE, NOTE), but does NOT rely on it for TEL / EMAIL / ADR / URL or
-// X- custom fields: testing showed cozy-vcard silently drops any TEL/EMAIL
-// line that has no TYPE parameter (e.g. plain "TEL:555-1234"), and it drops
-// all X- lines outright. Since this project's hard rule is "never silently
-// drop a field," those four groups are parsed here directly from the raw,
-// unfolded lines instead.
+// Normalizes vCard 2.1 / 3.0 / 4.0 source files into one internal contact
+// model. Every modeled property is read from its raw, unfolded line here, so
+// a parameter this app does not model can never delete or garble a field, and
+// quoted-printable/charset data is decoded per property.
 
-import VCardParser from 'cozy-vcard'
 import { newId } from './id.js'
 
-/** Unfold RFC 2425/6350 line continuations (a line starting with a single
- * space or tab is a continuation of the previous line) and normalize
- * line endings. */
-function unfoldLines(text) {
-  const rawLines = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
-  const lines = []
-  for (const line of rawLines) {
-    if ((line.startsWith(' ') || line.startsWith('\t')) && lines.length > 0) {
-      lines[lines.length - 1] += line.slice(1)
-    } else if (line.trim() !== '') {
-      lines.push(line)
+const SIMPLE_MODELED_KEYS = new Set(['fn', 'n', 'org', 'title', 'note', 'nickname'])
+
+function stripLeadingBom(text) {
+  return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
+}
+
+/** Index of the first `ch` outside a quoted-string parameter value, or -1. */
+function indexOutsideQuotes(text, ch) {
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted && c === '\\') i++
+    else if (c === '"') quoted = !quoted
+    else if (!quoted && c === ch) return i
+  }
+  return -1
+}
+
+/** Split on `separator` outside quoted-string parameter values. */
+function splitOutsideQuotes(text, separator) {
+  const parts = []
+  let current = ''
+  let quoted = false
+  for (let i = 0; i < text.length; i++) {
+    const c = text[i]
+    if (quoted && c === '\\' && i + 1 < text.length) {
+      current += c + text[i + 1]
+      i++
+    } else if (c === '"') {
+      quoted = !quoted
+      current += c
+    } else if (!quoted && c === separator) {
+      parts.push(current)
+      current = ''
+    } else {
+      current += c
     }
+  }
+  parts.push(current)
+  return parts
+}
+
+/** Strip the surrounding quotes from a parameter value and undo \" / \\. */
+function unquoteParamValue(value) {
+  const text = String(value ?? '').trim()
+  if (text.length < 2 || text[0] !== '"' || text[text.length - 1] !== '"') return text
+  return text.slice(1, -1).replace(/\\(.)/g, '$1')
+}
+
+/** Unfold RFC 2425/6350 line continuations (a line starting with a single
+ * space or tab is a continuation of the previous line), normalize line
+ * endings, strip BOMs and join quoted-printable soft line breaks. */
+function unfoldLines(text) {
+  const source = stripLeadingBom(String(text ?? ''))
+  const rawLines = source.replace(/\r\n/g, '\n').replace(/\r/g, '\n').split('\n')
+
+  // First remove transport folding. This must run before QP soft breaks so a
+  // folded "=41" is not mistaken for a line that ends in a soft break.
+  const folded = []
+  for (const rawLine of rawLines) {
+    const line = stripLeadingBom(rawLine)
+    if ((line.startsWith(' ') || line.startsWith('\t')) && folded.length > 0) {
+      folded[folded.length - 1] += line.slice(1)
+    } else if (line.trim() !== '') {
+      folded.push(line)
+    }
+  }
+
+  // Then join quoted-printable soft line breaks. Structural lines are never
+  // absorbed, so a truncated file still ends at END:VCARD.
+  const lines = []
+  for (let i = 0; i < folded.length; i++) {
+    let line = folded[i]
+    while (
+      line.endsWith('=') &&
+      /ENCODING=QUOTED-PRINTABLE/i.test(line.slice(0, line.indexOf(':') === -1 ? line.length : line.indexOf(':'))) &&
+      i + 1 < folded.length &&
+      !/^(BEGIN|END):VCARD\s*$/i.test(folded[i + 1].trim())
+    ) {
+      line = line.slice(0, -1) + folded[i + 1]
+      i++
+    }
+    lines.push(line)
   }
   return lines
 }
 
 function parseParams(paramsRaw) {
   // paramsRaw looks like ";TYPE=CELL,PREF" or ";CELL;PREF" (2.1 style) or
-  // ";TYPE=cell" (4.0 lowercase). Returns { type, encoding, charset, valueType }.
-  const out = { type: '', encoding: '', charset: '', valueType: '' }
+  // ";TYPE=cell" (4.0 lowercase). Returns the modeled parameters plus any
+  // parameter this app does not model, so the writer can re-emit it.
+  const out = { type: '', encoding: '', charset: '', valueType: '', extra: [] }
   if (!paramsRaw) return out
-  const parts = paramsRaw.split(';').filter(Boolean)
+  const parts = splitOutsideQuotes(paramsRaw, ';').filter(Boolean)
   const types = []
   for (const part of parts) {
-    const eq = part.indexOf('=')
+    const eq = indexOutsideQuotes(part, '=')
     if (eq === -1) {
       // bare token, e.g. ";CELL" or ";PREF" (vCard 2.1 style type)
-      types.push(part.toLowerCase())
+      types.push(part.trim().toLowerCase())
       continue
     }
-    const key = part.slice(0, eq).toUpperCase()
-    const val = part.slice(eq + 1)
+    const key = part.slice(0, eq).trim().toUpperCase()
+    const val = unquoteParamValue(part.slice(eq + 1))
     if (key === 'TYPE') {
-      types.push(...val.split(',').map((v) => v.toLowerCase()))
+      types.push(...splitOutsideQuotes(val, ',').map((v) => v.trim().toLowerCase()).filter(Boolean))
     } else if (key === 'PREF') {
       // vCard 4.0 writes preference as a separate PREF=1 parameter while 3.0
       // uses TYPE=PREF. Normalizing it into the type list keeps it across a
@@ -56,6 +123,8 @@ function parseParams(paramsRaw) {
       out.charset = val
     } else if (key === 'VALUE') {
       out.valueType = val.toLowerCase()
+    } else {
+      out.extra.push({ name: key, value: val })
     }
   }
   out.type = types.join(', ')
@@ -66,11 +135,11 @@ function parseParams(paramsRaw) {
  * A property-group prefix (item1.TEL) is split off the name: the group carries
  * no data on its own, but it is what links a property to its X-ABLabel line. */
 function parseLine(line) {
-  const idx = line.indexOf(':')
+  const idx = indexOutsideQuotes(line, ':')
   if (idx === -1) return null
   const left = line.slice(0, idx)
   const value = line.slice(idx + 1)
-  const semi = left.indexOf(';')
+  const semi = indexOutsideQuotes(left, ';')
   const namePart = semi === -1 ? left : left.slice(0, semi)
   const paramsRaw = semi === -1 ? '' : left.slice(semi)
   const dot = namePart.indexOf('.')
@@ -79,10 +148,7 @@ function parseLine(line) {
   return { key, group, params: parseParams(paramsRaw), value }
 }
 
-/** Reverse of the writer's escapeValue: \\ \, \; \n -> their literal chars.
- * Needed for every field this file parses by hand (tel/email/url/adr/custom)
- * — the simple fields handed to cozy-vcard (fn/n/org/title/note/nickname)
- * already come back unescaped from that library. */
+/** Reverse of the writer's escapeValue: \\ \, \; \n -> their literal chars. */
 function unescapeValue(value) {
   return String(value ?? '').replace(/\\(.)/g, (_, ch) => {
     if (ch === 'n' || ch === 'N') return '\n'
@@ -90,10 +156,32 @@ function unescapeValue(value) {
   })
 }
 
+/** Decode one property value: vCard escapes first, then quoted-printable. */
+function decodeValue(value, params) {
+  const text = unescapeValue(value)
+  if (params?.encoding !== 'quoted-printable') return text
+  const bytes = []
+  const encoder = new TextEncoder()
+  for (let i = 0; i < text.length; i++) {
+    if (text[i] === '=' && i + 2 < text.length) {
+      const hex = text.slice(i + 1, i + 3)
+      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
+        bytes.push(parseInt(hex, 16))
+        i += 2
+        continue
+      }
+    }
+    for (const byte of encoder.encode(text[i])) bytes.push(byte)
+  }
+  try {
+    return new TextDecoder(params.charset || 'utf-8', { fatal: false }).decode(new Uint8Array(bytes))
+  } catch {
+    return new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(bytes))
+  }
+}
+
 /** Split on an unescaped separator only — "a\;b;c" splits into ["a;b", "c"],
- * not three parts. Used for ADR's 7 semicolon-separated components, since a
- * naive value.split(';') would also break on an escaped ';' inside one of
- * them (a street address, say). */
+ * not three parts. Used for N/ADR/ORG's semicolon-separated components. */
 function splitEscaped(value, separator) {
   const parts = []
   let current = ''
@@ -113,18 +201,23 @@ function splitEscaped(value, separator) {
   return parts
 }
 
-function splitAdr(value) {
+function splitAdr(value, params) {
   // POBox;Ext;Street;City;Region;PostalCode;Country
-  const parts = splitEscaped(value, ';').map(unescapeValue)
+  const rawParts = splitEscaped(value, ';')
+  const parts = rawParts.map((part) => decodeValue(part, params))
   while (parts.length < 7) parts.push('')
   return {
-    poBox: parts[0] || '',
-    ext: parts[1] || '',
-    street: parts[2] || '',
-    city: parts[3] || '',
-    region: parts[4] || '',
-    postalCode: parts[5] || '',
-    country: parts[6] || '',
+    parts,
+    overflow: rawParts.length > 7,
+    adr: {
+      poBox: parts[0] || '',
+      ext: parts[1] || '',
+      street: parts[2] || '',
+      city: parts[3] || '',
+      region: parts[4] || '',
+      postalCode: parts[5] || '',
+      country: parts[6] || '',
+    },
   }
 }
 
@@ -134,13 +227,10 @@ export function adrToDisplay(adr) {
     .join(', ')
 }
 
-
-// Fields handed off to cozy-vcard below — recognized here only so their
-// lines aren't ALSO captured as "unknown" (which would duplicate them on
-// export). Everything else that isn't tel/email/url/adr/X- is preserved
-// verbatim in unknownLines rather than silently dropped: PHOTO, BDAY,
-// CATEGORIES, REV, UID, and anything else a real-world export might contain.
-const SIMPLE_MODELED_KEYS = new Set(['fn', 'n', 'org', 'title', 'note', 'nickname'])
+function addExtras(item, params) {
+  if (params.extra.length) item.params = params.extra
+  return item
+}
 
 /** Parse one contact block (array of unfolded lines + raw source text). */
 function parseContactBlock(lines, rawText) {
@@ -154,7 +244,20 @@ function parseContactBlock(lines, rawText) {
   const groupItems = new Map() // itemN group prefix -> the modeled item created for it
   const pendingLabels = [] // itemN.X-ABLabel lines, resolved once every item exists
 
+  let fn = ''
+  let nParts = ['']
+  let nRawLine = ''
+  let org = ''
+  let orgRawLine = ''
+  let title = ''
+  let note = ''
+  let nickname = ''
+
   for (const line of lines) {
+    // A malformed structural marker is not card data: re-emitting it verbatim
+    // would inject an extra BEGIN/END:VCARD boundary into the export.
+    const propertyName = getPropertyName(line)
+    if (propertyName === 'BEGIN' || propertyName === 'END') continue
     if (/^VERSION:/i.test(line)) {
       sourceVersion = line.split(':')[1]?.trim() || sourceVersion
       continue
@@ -171,22 +274,52 @@ function parseContactBlock(lines, rawText) {
       continue
     }
 
+    if (keyLower === 'fn') {
+      fn = decodeValue(parsed.value, parsed.params)
+      continue
+    }
+    if (keyLower === 'n') {
+      nParts = splitEscaped(parsed.value, ';').map((part) => decodeValue(part, parsed.params))
+      if (nParts.length > 5) nRawLine = line
+      continue
+    }
+    if (keyLower === 'org') {
+      const parts = splitEscaped(parsed.value, ';').map((part) => decodeValue(part, parsed.params))
+      org = parts.filter(Boolean).join('; ')
+      if (parts.length > 1) orgRawLine = line
+      continue
+    }
+    if (keyLower === 'title') {
+      title = decodeValue(parsed.value, parsed.params)
+      continue
+    }
+    if (keyLower === 'note') {
+      note = decodeValue(parsed.value, parsed.params)
+      continue
+    }
+    if (keyLower === 'nickname') {
+      nickname = decodeValue(parsed.value, parsed.params)
+      continue
+    }
+
     let modeledItem = null
     if (keyLower === 'tel') {
-      modeledItem = { id: newId('tel'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type }
-      tel.push(modeledItem)
+      modeledItem = { id: newId('tel'), value: decodeValue(parsed.value.trim(), parsed.params), type: parsed.params.type }
+      tel.push(addExtras(modeledItem, parsed.params))
     } else if (keyLower === 'email') {
-      modeledItem = { id: newId('email'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type }
-      email.push(modeledItem)
+      modeledItem = { id: newId('email'), value: decodeValue(parsed.value.trim(), parsed.params), type: parsed.params.type }
+      email.push(addExtras(modeledItem, parsed.params))
     } else if (keyLower === 'url') {
-      modeledItem = { id: newId('url'), value: unescapeValue(parsed.value.trim()), type: parsed.params.type }
-      url.push(modeledItem)
+      modeledItem = { id: newId('url'), value: decodeValue(parsed.value.trim(), parsed.params), type: parsed.params.type }
+      url.push(addExtras(modeledItem, parsed.params))
     } else if (keyLower === 'adr') {
-      const parts = splitAdr(parsed.value)
-      modeledItem = { id: newId('adr'), type: parsed.params.type, ...parts, display: adrToDisplay(parts) }
-      adr.push(modeledItem)
+      const split = splitAdr(parsed.value, parsed.params)
+      modeledItem = { id: newId('adr'), type: parsed.params.type, ...split.adr, display: adrToDisplay(split.adr) }
+      if (split.overflow) modeledItem.rawLine = line
+      adr.push(addExtras(modeledItem, parsed.params))
     } else if (parsed.key.toUpperCase().startsWith('X-')) {
-      custom.push({ id: newId('x'), key: parsed.key, group: parsed.group, value: unescapeValue(parsed.value.trim()) })
+      const item = { id: newId('x'), key: parsed.key, group: parsed.group, value: decodeValue(parsed.value.trim(), parsed.params) }
+      custom.push(addExtras(item, parsed.params))
     } else if (!SIMPLE_MODELED_KEYS.has(keyLower)) {
       unknownLines.push(line)
     }
@@ -198,43 +331,33 @@ function parseContactBlock(lines, rawText) {
   // no modeled target (e.g. item5.X-ABDATE) stays a custom field so its group
   // link survives export.
   for (const label of pendingLabels) {
-    const value = unescapeValue(label.value.trim())
+    const value = decodeValue(label.value.trim(), label.params)
     const target = value ? groupItems.get(label.group) : null
     if (target) target.label = value
     else custom.push({ id: newId('x'), key: label.key, group: label.group, value })
   }
 
-  // Well-behaved simple fields: let cozy-vcard handle these (it copes with
-  // quoted-printable/charset decoding and vendor quirks for this subset).
-  let fn = '', n = '', org = '', title = '', note = '', nickname = ''
-  try {
-    const parser = new VCardParser(rawText)
-    const c = parser.contacts[0]
-    if (c) {
-      fn = c.fn || ''
-      n = c.n || ''
-      org = c.org || ''
-      title = c.title || ''
-      note = c.note || ''
-      nickname = c.nickname || ''
-    }
-  } catch {
-    // fall through with blanks; raw fields below still cover TEL/EMAIL/etc.
-  }
-  if (!fn) {
+  const fnSynthesized = !fn
+  if (fnSynthesized) {
     // fallback: derive from N, or first email/tel, so a row is never blank
-    const nameParts = n.split(';')
-    fn = [nameParts[1], nameParts[0]].filter(Boolean).join(' ') || email[0]?.value || tel[0]?.value || '(no name)'
+    fn = [nParts[1], nParts[0]].filter(Boolean).join(' ') || email[0]?.value || tel[0]?.value || '(no name)'
   }
-
-  const nParts = n.split(';')
 
   return {
     id: newId('c'),
     sourceVersion: sourceVersion || 'unknown',
     fn,
-    n: { family: nParts[0] || '', given: nParts[1] || '', additional: nParts[2] || '', prefix: nParts[3] || '', suffix: nParts[4] || '' },
+    fnSynthesized,
+    n: {
+      family: nParts[0] || '',
+      given: nParts[1] || '',
+      additional: nParts[2] || '',
+      prefix: nParts[3] || '',
+      suffix: nParts[4] || '',
+    },
+    nRawLine,
     org,
+    orgRawLine,
     title,
     nickname,
     note,
@@ -297,10 +420,10 @@ export function stripPropertyGroup(line) {
  * null for a line with no colon. */
 function splitRawProperty(line) {
   const text = String(line ?? '')
-  const colon = text.indexOf(':')
+  const colon = indexOutsideQuotes(text, ':')
   if (colon === -1) return null
   const left = text.slice(0, colon)
-  const semi = left.indexOf(';')
+  const semi = indexOutsideQuotes(left, ';')
   const namePart = semi === -1 ? left : left.slice(0, semi)
   const paramsRaw = semi === -1 ? '' : left.slice(semi + 1)
   return { namePart, paramsRaw, value: text.slice(colon + 1) }
@@ -312,11 +435,11 @@ export function parsePropertyParameters(line) {
   const parts = splitRawProperty(line)
   if (!parts || !parts.paramsRaw) return []
   const out = []
-  for (const part of parts.paramsRaw.split(';')) {
+  for (const part of splitOutsideQuotes(parts.paramsRaw, ';')) {
     if (!part) continue
-    const eq = part.indexOf('=')
+    const eq = indexOutsideQuotes(part, '=')
     if (eq === -1) out.push({ name: part.trim().toUpperCase(), value: '' })
-    else out.push({ name: part.slice(0, eq).trim().toUpperCase(), value: part.slice(eq + 1).trim() })
+    else out.push({ name: part.slice(0, eq).trim().toUpperCase(), value: unquoteParamValue(part.slice(eq + 1)) })
   }
   return out
 }
@@ -329,9 +452,9 @@ export function removePropertyParameter(line, name) {
   if (!parts || !parts.paramsRaw) return String(line ?? '')
   const target = String(name ?? '').trim().toUpperCase()
   const kept = []
-  for (const part of parts.paramsRaw.split(';')) {
+  for (const part of splitOutsideQuotes(parts.paramsRaw, ';')) {
     if (!part) continue
-    const eq = part.indexOf('=')
+    const eq = indexOutsideQuotes(part, '=')
     const key = (eq === -1 ? part : part.slice(0, eq)).trim().toUpperCase()
     if (key !== target) kept.push(part)
   }
@@ -342,7 +465,7 @@ export function removePropertyParameter(line, name) {
 /** Replace the value of a raw line, keeping its name, group and parameters. */
 export function setPropertyValue(line, value) {
   const text = String(line ?? '')
-  const colon = text.indexOf(':')
+  const colon = indexOutsideQuotes(text, ':')
   if (colon === -1) return text
   return `${text.slice(0, colon)}:${String(value ?? '')}`
 }
@@ -406,6 +529,9 @@ export function parseVCardFile(text) {
 
   for (const line of lines) {
     if (/^BEGIN:VCARD$/i.test(line.trim())) {
+      // A nested BEGIN closes the previous unterminated block instead of
+      // discarding it.
+      if (current) blocks.push({ lines: current, raw: currentRaw.join('\n') })
       current = []
       currentRaw = [line]
     } else if (/^END:VCARD$/i.test(line.trim())) {
@@ -419,6 +545,7 @@ export function parseVCardFile(text) {
       currentRaw.push(line)
     }
   }
+  if (current) blocks.push({ lines: current, raw: currentRaw.join('\n') })
 
   const contacts = blocks.map((b) => parseContactBlock(b.lines, b.raw))
   const versionsSeen = new Set(contacts.map((c) => c.sourceVersion))

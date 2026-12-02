@@ -36,14 +36,77 @@ function canonicalUnknownLine(line, version, sourceVersion) {
       const value = String(parsed.value ?? '')
       if (value.slice(0, 5).toLowerCase() === 'data:') {
         const comma = value.indexOf(',')
-        if (comma !== -1) return `PHOTO:base64:${value.slice(comma + 1).replace(/\s+/g, '')}`
+        if (comma !== -1) {
+          const mime = value
+            .slice(5, comma)
+            .split(';')[0]
+            .trim()
+            .toLowerCase()
+          return `PHOTO:${mime}:base64:${value.slice(comma + 1).replace(/\s+/g, '')}`
+        }
       }
       if (parsed.encoding === 'b' || parsed.encoding === 'base64') {
-        return `PHOTO:base64:${value.replace(/\s+/g, '')}`
+        const type = String(parsed.type ?? '')
+          .toLowerCase()
+          .split(/[,;]/)[0]
+          .trim()
+        return `PHOTO:${type}:base64:${value.replace(/\s+/g, '')}`
       }
     }
   }
   return converted
+}
+
+function physicalLines(text) {
+  const lines = String(text ?? '')
+    .replace(/\r\n/g, '\n')
+    .replace(/\r/g, '\n')
+    .split('\n')
+  const out = []
+  for (const line of lines) {
+    if ((line.startsWith(' ') || line.startsWith('\t')) && out.length) out[out.length - 1] += line.slice(1)
+    else out.push(line)
+  }
+  return out
+}
+
+/** Independent output-syntax checks the model comparison cannot see. Invalid
+ * base64 that was already in the source is passed through unchanged (the app
+ * must never silently drop or rewrite an unknown line), so only newly written
+ * invalid payloads count. */
+function syntaxDifferences(text, sourceList) {
+  const differences = []
+  const inherited = new Set()
+  for (const contact of Array.isArray(sourceList) ? sourceList : []) {
+    for (const line of Array.isArray(contact?.unknownLines) ? contact.unknownLines : []) {
+      if (getPropertyName(line) !== 'PHOTO') continue
+      const parsed = parsePhotoLine(line)
+      if (!parsed) continue
+      const value = String(parsed.value ?? '')
+      if (parsed.encoding === 'b' || parsed.encoding === 'base64') {
+        inherited.add(value.replace(/\s+/g, ''))
+      } else if (value.slice(0, 5).toLowerCase() === 'data:') {
+        const comma = value.indexOf(',')
+        if (comma !== -1) inherited.add(value.slice(comma + 1).replace(/\s+/g, ''))
+      }
+    }
+  }
+  const lines = physicalLines(text)
+  for (let i = 0; i < lines.length; i++) {
+    if (getPropertyName(lines[i]) !== 'PHOTO') continue
+    const parsed = parsePhotoLine(lines[i])
+    if (!parsed || (parsed.encoding !== 'b' && parsed.encoding !== 'base64')) continue
+    const payload = String(parsed.value ?? '').replace(/\s+/g, '')
+    if (inherited.has(payload)) continue
+    if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload) || payload.length % 4 !== 0) {
+      differences.push({
+        label: `Card line ${i + 1} · PHOTO`,
+        expected: 'Valid base64 for ENCODING=b',
+        actual: payload.slice(0, 60),
+      })
+    }
+  }
+  return differences
 }
 
 function canonicalContact(contact, version) {
@@ -85,6 +148,8 @@ export function checkExportedContacts(contacts, text, version = '3.0') {
 
   const source = sourceList.map((contact) => canonicalContact(contact, target))
   const parsed = reparsed.map((contact) => canonicalContact(contact, target))
+
+  differences.push(...syntaxDifferences(text, sourceList))
 
   if (source.length !== parsed.length) {
     differences.push({

@@ -56,8 +56,8 @@ export function downloadExportPlan(plan) {
 export function exportOpenFile(file, version = '3.0', options = {}) {
   const plan = buildFileExportPlan(file, version)
   if (!plan) return false
-  if (!plan.check.ok && typeof options.onDifferences === 'function') {
-    options.onDifferences(plan)
+  if (!plan.check.ok) {
+    if (typeof options.onDifferences === 'function') options.onDifferences(plan)
     return false
   }
   return downloadExportPlan(plan)
@@ -69,8 +69,8 @@ export function exportOpenFile(file, version = '3.0', options = {}) {
 export function exportSelectedContacts(file, selectedIds, version = '3.0', options = {}) {
   const plan = buildSelectedExportPlan(file, selectedIds, version)
   if (!plan) return false
-  if (!plan.check.ok && typeof options.onDifferences === 'function') {
-    options.onDifferences(plan)
+  if (!plan.check.ok) {
+    if (typeof options.onDifferences === 'function') options.onDifferences(plan)
     return false
   }
   return downloadExportPlan(plan)

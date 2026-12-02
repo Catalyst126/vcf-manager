@@ -183,6 +183,7 @@ const {
   isValidBirthdayValue,
   birthdayValueFromInput,
   MAX_DISPLAY_PHOTO_BYTES,
+  MAX_UPLOAD_PHOTO_BYTES,
 } = await import('../src/lib/media-fields.js')
 const {
   findDuplicateGroups,
@@ -1215,6 +1216,370 @@ console.log('\n== duplicates: bad input and speed ==')
   const speedMs = Date.now() - speedStart
   check('5000 contacts are checked in under 2 seconds', speedMs < 2000)
   check('the 5000-contact run finds the ten duplicate pairs', speedGroups.length === 10)
+}
+
+console.log('\n== duplicates: property checks (random contacts, shuffled order) ==')
+{
+  // Deterministic PRNG (mulberry32): a failure is reproducible from its seed.
+  const makeRandom = (seed) => {
+    let state = seed >>> 0
+    return () => {
+      state = (state + 0x6d2b79f5) >>> 0
+      let t = state
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+  const pick = (rand, values) => values[Math.floor(rand() * values.length)]
+  const shuffled = (rand, values) => {
+    const out = [...values]
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(rand() * (i + 1))
+      ;[out[i], out[j]] = [out[j], out[i]]
+    }
+    return out
+  }
+
+  const FIRST = ['Ann', 'Bob', 'Cara', 'Dan', 'Eve', 'Finn']
+  const LAST = ['Lee', 'Park', 'Stone', 'Wong']
+  const randomContact = (rand, id) => {
+    const first = pick(rand, FIRST)
+    const last = pick(rand, LAST)
+    const hasEmail = rand() < 0.7
+    return plainContact({
+      id,
+      fn: `${first} ${last}`,
+      n: { family: last, given: first, additional: '', prefix: '', suffix: '' },
+      org: pick(rand, ['', 'Acme', 'Beta Ltd']),
+      note: pick(rand, ['', 'met at work']),
+      email: hasEmail
+        ? [{ id: `e-${id}`, type: pick(rand, ['HOME', 'WORK']), value: `person${Math.floor(rand() * 12)}@example.com` }]
+        : [],
+      tel:
+        !hasEmail || rand() < 0.4
+          ? [{ id: `t-${id}`, type: 'CELL', value: `+1 555 ${String(100 + Math.floor(rand() * 20)).padStart(4, '0')}` }]
+          : [],
+      adr:
+        rand() < 0.3
+          ? [
+              {
+                id: `a-${id}`,
+                type: pick(rand, ['HOME', 'WORK']),
+                poBox: '',
+                ext: '',
+                street: `${Math.floor(rand() * 9) + 1} Main St`,
+                city: 'Town',
+                region: 'ST',
+                postalCode: '12345',
+                country: 'USA',
+                display: '',
+              },
+            ]
+          : [],
+      custom: rand() < 0.4 ? [{ id: `c-${id}`, key: 'X-CODE', value: String(Math.floor(rand() * 4)) }] : [],
+      unknownLines: [
+        ...(rand() < 0.3 ? ['BDAY:1990-01-01'] : []),
+        ...(rand() < 0.3 ? [`CATEGORIES:Group${Math.floor(rand() * 3)}`] : []),
+        ...(rand() < 0.3 ? [`X-RANDOM:${Math.floor(rand() * 5)}`] : []),
+      ],
+    })
+  }
+
+  // --- property 1: the duplicate partition and its flags ignore input order ---
+  let partitionFailures = []
+  let pairChecks = 0
+  for (let seed = 1; seed <= 4; seed++) {
+    const rand = makeRandom(seed)
+    const contacts = []
+    for (let i = 0; i < 40; i++) contacts.push(randomContact(rand, `r-${seed}-${i}`))
+    // Copies share every identifier but differ in the fields a merge has to choose between.
+    for (let i = 0; i < 12; i++) {
+      const base = contacts[i * 2]
+      contacts.push({
+        ...base,
+        id: `copy-${seed}-${i}`,
+        note: `copy ${i}`,
+        org: '',
+        unknownLines: [...base.unknownLines, `PHOTO;ENCODING=b;TYPE=JPEG:AAAA${i}`],
+      })
+    }
+    const partitionOf = (list) =>
+      findDuplicateGroups(list)
+        .map((group) => group.contactIds.slice().sort().join(','))
+        .sort()
+        .join('|')
+    const referenceGroups = findDuplicateGroups(contacts)
+    const referencePartition = partitionOf(contacts)
+    for (let run = 0; run < 4; run++) {
+      const order = shuffled(rand, contacts)
+      const groups = findDuplicateGroups(order)
+      if (partitionOf(order) !== referencePartition) partitionFailures.push(`seed ${seed} run ${run}: partition`)
+      const byKey = new Map(groups.map((group) => [group.contactIds.slice().sort().join(','), group]))
+      for (const group of referenceGroups) {
+        const key = group.contactIds.slice().sort().join(',')
+        if (byKey.get(key)?.chained !== group.chained) partitionFailures.push(`seed ${seed} run ${run}: chained`)
+      }
+    }
+
+    const seenIds = new Set()
+    for (const group of referenceGroups) {
+      for (const id of group.contactIds) {
+        if (seenIds.has(id)) partitionFailures.push(`seed ${seed}: ${id} in two groups`)
+        seenIds.add(id)
+      }
+      const byId = new Map(group.contacts.map((contact) => [contact.id, contact]))
+      for (const pair of group.pairs) {
+        const match = matchContacts(byId.get(pair.aId), byId.get(pair.bId))
+        pairChecks++
+        if (!match || match.reason !== pair.reason || match.strength !== pair.strength) {
+          partitionFailures.push(`seed ${seed}: bad pair ${pair.aId}/${pair.bId}`)
+        }
+      }
+      const completePairs = (group.contacts.length * (group.contacts.length - 1)) / 2
+      if (group.chained !== (group.pairs.length < completePairs)) {
+        partitionFailures.push(`seed ${seed}: chained flag does not match the pair count`)
+      }
+    }
+  }
+  check(
+    'random duplicate partitions and flags are stable under shuffling',
+    partitionFailures.slice(0, 3).join(' ; ') || 'none',
+    'none'
+  )
+  check('the random runs reported real, matching pairs', pairChecks > 0, true)
+
+  // --- property 2: a merge keeps every list value, X- field, group and media ---
+  const unionKeys = (contact, field) => {
+    const items = Array.isArray(contact?.[field]) ? contact[field] : []
+    if (field === 'tel') return items.map((item) => normalizePhone(item?.value)).filter(Boolean)
+    if (field === 'email') return items.map((item) => normalizeEmail(item?.value)).filter(Boolean)
+    if (field === 'url') return items.map((item) => normalizeText(item?.value)).filter(Boolean)
+    if (field === 'adr') {
+      return items
+        .map((adr) =>
+          [adr?.poBox, adr?.ext, adr?.street, adr?.city, adr?.region, adr?.postalCode, adr?.country]
+            .map((value) => normalizeText(value))
+            .join('|')
+            .toLowerCase()
+        )
+        .filter((key) => key.replace(/\|/g, ''))
+    }
+    return items
+      .map((item) => {
+        const key = normalizeText(item?.key).toUpperCase()
+        return key ? `${key}|${normalizeText(item?.value)}` : ''
+      })
+      .filter(Boolean)
+  }
+  const keptUnknownProperty = (line) =>
+    !['UID', 'PRODID', 'REV', 'CATEGORIES', 'BDAY', 'PHOTO', 'VERSION', 'BEGIN', 'END'].includes(
+      getPropertyName(line)
+    )
+  const mergeFailures = []
+  let mergeGroupsChecked = 0
+  for (let seed = 11; seed <= 14; seed++) {
+    const rand = makeRandom(seed)
+    const contacts = []
+    for (let i = 0; i < 30; i++) contacts.push(randomContact(rand, `m-${seed}-${i}`))
+    for (let i = 0; i < 10; i++) {
+      const base = contacts[i]
+      contacts.push({
+        ...base,
+        id: `mc-${seed}-${i}`,
+        fn: i % 2 ? base.fn : `${base.fn} Jr`,
+        org: `Org ${i}`,
+        note: `note ${i}`,
+        tel: [...base.tel, { id: `mt-${seed}-${i}`, type: 'WORK', value: `+1 555 9${String(i).padStart(3, '0')}` }],
+        unknownLines: [
+          ...base.unknownLines,
+          `PHOTO;ENCODING=b;TYPE=JPEG:AAAA${i}`,
+          `BDAY:199${i % 10}-0${(i % 9) + 1}-01`,
+        ],
+        custom: [...base.custom, { id: `mx-${seed}-${i}`, key: 'X-EXTRA', value: `v${i}` }],
+      })
+    }
+
+    for (const group of findDuplicateGroups(contacts)) {
+      mergeGroupsChecked++
+      const label = `${seed}/${group.contactIds.join('+')}`
+      const before = JSON.stringify(group.contacts)
+      const merged = buildMerge(group.contacts, group.primaryId, {})
+      const primary = group.contacts.find((contact) => contact.id === group.primaryId)
+      if (JSON.stringify(group.contacts) !== before) mergeFailures.push(`${label}: merge mutated its input`)
+      if (merged.id !== primary.id) mergeFailures.push(`${label}: id`)
+      if (merged.edited !== true) mergeFailures.push(`${label}: edited`)
+      if (merged.raw !== primary.raw) mergeFailures.push(`${label}: raw`)
+
+      for (const field of ['tel', 'email', 'url', 'adr', 'custom']) {
+        const sourceKeys = new Set(group.contacts.flatMap((contact) => unionKeys(contact, field)))
+        const mergedKeys = unionKeys(merged, field)
+        for (const key of sourceKeys) {
+          if (!mergedKeys.includes(key)) mergeFailures.push(`${label}: lost ${field} ${key}`)
+        }
+        if (new Set(mergedKeys).size !== mergedKeys.length) mergeFailures.push(`${label}: duplicate ${field}`)
+      }
+
+      for (const contact of group.contacts) {
+        for (const line of contact.unknownLines ?? []) {
+          if (keptUnknownProperty(line) && !merged.unknownLines.includes(line)) {
+            mergeFailures.push(`${label}: lost line ${line}`)
+          }
+        }
+      }
+
+      const sourceCategories = new Set(
+        group.contacts.flatMap((contact) => getCategories(contact)).map((name) => name.toLowerCase())
+      )
+      const mergedCategories = new Set(getCategories(merged).map((name) => name.toLowerCase()))
+      for (const name of sourceCategories) {
+        if (!mergedCategories.has(name)) mergeFailures.push(`${label}: lost group ${name}`)
+      }
+
+      const photos = group.contacts.flatMap((contact) =>
+        (contact.unknownLines ?? []).filter((line) => getPropertyName(line) === 'PHOTO')
+      )
+      if (photos.length > 0) {
+        const mergedPhotos = merged.unknownLines.filter((line) => getPropertyName(line) === 'PHOTO')
+        if (mergedPhotos.length === 0) mergeFailures.push(`${label}: lost every photo`)
+        if (mergedPhotos.some((line) => !photos.includes(line))) mergeFailures.push(`${label}: invented a photo`)
+      }
+      const birthdays = group.contacts.flatMap((contact) =>
+        (contact.unknownLines ?? []).filter((line) => getPropertyName(line) === 'BDAY')
+      )
+      if (birthdays.length > 0) {
+        const mergedBirthdays = merged.unknownLines.filter((line) => getPropertyName(line) === 'BDAY')
+        if (mergedBirthdays.length === 0) mergeFailures.push(`${label}: lost every birthday`)
+        if (mergedBirthdays.some((line) => !birthdays.includes(line))) mergeFailures.push(`${label}: invented a birthday`)
+      }
+    }
+  }
+  check('the random runs produced mergeable groups', mergeGroupsChecked > 0, true)
+  check(
+    'random merges keep every list value, X- field, group, photo and birthday source',
+    mergeFailures.slice(0, 3).join(' ; ') || 'none',
+    'none'
+  )
+
+  // --- known destructive behaviours, pinned until the AUDIT findings are fixed ---
+  const sharedEmailA = plainContact({
+    id: 'fam-a',
+    fn: 'Mom Smith',
+    email: [{ id: 'e1', type: 'HOME', value: 'family@example.com' }],
+  })
+  const sharedEmailB = plainContact({
+    id: 'fam-b',
+    fn: 'Dad Smith',
+    email: [{ id: 'e2', type: 'HOME', value: 'family@example.com' }],
+  })
+  check(
+    'KNOWN DUP-1: a shared family email is a strong match for different names',
+    matchContacts(sharedEmailA, sharedEmailB)?.strength,
+    'strong'
+  )
+
+  const uidPlain = plainContact({ id: 'uid-plain', fn: 'Uid Person', email: [{ id: 'e3', type: 'WORK', value: 'uid@example.com' }] })
+  const uidTagged = plainContact({
+    id: 'uid-tagged',
+    fn: 'Uid Person',
+    email: [{ id: 'e4', type: 'WORK', value: 'uid@example.com' }],
+    unknownLines: ['UID:sync-123'],
+  })
+  check(
+    'KNOWN DUP-4: a merge drops the only UID when the primary has none',
+    getUid(buildMerge([uidPlain, uidTagged], uidPlain.id, {})),
+    ''
+  )
+
+  const typeA = plainContact({
+    id: 'type-a',
+    fn: 'Type Person',
+    tel: [{ id: 'ta', type: 'HOME', value: '555-1111' }],
+    adr: [{ id: 'aa', type: 'HOME', poBox: '', ext: '', street: '1 Main St', city: 'Town', region: 'ST', postalCode: '12345', country: 'USA', display: '' }],
+    custom: [{ id: 'xa', key: 'X-ABDATE', group: 'item1', value: '2024-01-02' }],
+  })
+  const typeB = plainContact({
+    id: 'type-b',
+    fn: 'Type Person',
+    tel: [{ id: 'tb', type: 'WORK', value: '5551111' }],
+    adr: [{ id: 'ab', type: 'WORK', poBox: '', ext: '', street: '1 Main St', city: 'Town', region: 'ST', postalCode: '12345', country: 'USA', display: '' }],
+    custom: [{ id: 'xb', key: 'X-ABDATE', group: 'item2', value: '2024-01-02' }],
+  })
+  const typeMerged = buildMerge([typeA, typeB], typeA.id, {})
+  check('KNOWN DUP-5: the same phone with two types keeps one entry', typeMerged.tel.length, 1)
+  check('KNOWN DUP-5: the same address with two types keeps one entry', typeMerged.adr.length, 1)
+  check(
+    'KNOWN DUP-5: the same X- value in two groups keeps one entry',
+    typeMerged.custom.filter((item) => item.key === 'X-ABDATE').length,
+    1
+  )
+
+  const photoA = plainContact({
+    id: 'photo-a',
+    fn: 'Media Person',
+    email: [{ id: 'e5', type: 'WORK', value: 'media@example.com' }],
+    unknownLines: ['PHOTO;ENCODING=b;TYPE=JPEG:AAAA', 'BDAY:1990-01-01'],
+  })
+  const photoB = plainContact({
+    id: 'photo-b',
+    fn: 'Media Person',
+    email: [{ id: 'e6', type: 'WORK', value: 'media@example.com' }],
+    unknownLines: ['PHOTO;ENCODING=b;TYPE=JPEG:BBBB', 'BDAY:1991-02-02'],
+  })
+  const photoMerged = buildMerge([photoA, photoB], photoA.id, {})
+  check(
+    'KNOWN DUP-6: two photos merge to one with default choices',
+    photoMerged.unknownLines.filter((line) => getPropertyName(line) === 'PHOTO').length,
+    1
+  )
+  check(
+    'KNOWN DUP-6: two birthdays merge to one with default choices',
+    photoMerged.unknownLines.filter((line) => getPropertyName(line) === 'BDAY').length,
+    1
+  )
+
+  const tieCard = (org, id) =>
+    plainContact({
+      id,
+      fn: 'Tie Person',
+      n: { family: 'Person', given: 'Tie', additional: '', prefix: '', suffix: '' },
+      org,
+      email: [{ id: `e-${id}`, type: 'WORK', value: 'tie@example.com' }],
+    })
+  const tieCards = [tieCard('Org A', 'tie-a'), tieCard('Org B', 'tie-b'), tieCard('Org C', 'tie-c')]
+  const forward = findDuplicateGroups(tieCards)[0]
+  const backward = findDuplicateGroups([...tieCards].reverse())[0]
+  check(
+    'KNOWN DUP-7: a tied primary follows file order, so the merge is order-dependent',
+    `${buildMerge(forward.contacts, forward.primaryId, {}).org}|${buildMerge(backward.contacts, backward.primaryId, {}).org}`,
+    'Org A|Org C'
+  )
+  check('KNOWN DUP-7: the group id follows file order', forward.id === backward.id, false)
+
+  // --- categories: escaped separators, case folding and empty names ---
+  const categoryNames = ['Family, Friends', 'A\\B', 'Semi;colon', 'Case', 'case', '', '  ', ',', ' lead']
+  const categoryContact = setCategories(plainContact({ id: 'cat-roundtrip' }), categoryNames)
+  const categoryRoundTrip = parseVCardFile(serializeVCardFile([categoryContact])).contacts[0]
+  check(
+    'group names with commas, backslashes and semicolons round-trip',
+    getCategories(categoryRoundTrip).join('|'),
+    'Family, Friends|A\\B|Semi;colon|Case|,|lead'
+  )
+  const categoryLines = categoryContact.unknownLines.filter((line) => /^CATEGORIES:/i.test(line))
+  check(
+    'empty and whitespace-only group names are dropped, not written as blanks',
+    categoryLines.length === 1 && !/:$/.test(categoryLines[0]),
+    true
+  )
+  const caseMerged = buildMerge(
+    [
+      plainContact({ id: 'case-a', fn: 'Case', email: [{ id: 'e7', type: 'WORK', value: 'case@example.com' }], unknownLines: ['CATEGORIES:Work'] }),
+      plainContact({ id: 'case-b', fn: 'Case', email: [{ id: 'e8', type: 'WORK', value: 'case@example.com' }], unknownLines: ['CATEGORIES:WORK'] }),
+    ],
+    'case-a',
+    {}
+  )
+  check('a merge folds group names that differ only by case', getCategories(caseMerged).length, 1)
 }
 
 console.log('\n== build hardening: CSP source checks ==')
@@ -4458,13 +4823,13 @@ console.log('\n== vCard 4.0 export and import/export checks ==')
     'compare-alpha.vcf': '3b577cb8ce9342ab06c9f58cc8523db96fd3c242a66ca3ce815b51995127743c',
     'compare-beta.vcf': '567bf21e2b53f649bb3a6947b8b662423538bf8385f3247db640d9b4b3fb6acc',
     'compare-gamma.vcf': 'ba7d1152ffe4ecbc68bfd32870103d0916946475285014ec76ea1b8a5338402c',
-    'duplicates.vcf': 'a4d310810c217df5d99672659639e9159f53d5b830997388f900cb6b01c2c241',
+    'duplicates.vcf': '9e7de544a4970e7604c8fa9a83746f1d635d8018d96e018d86b47246eb0ced1e',
     'groups.vcf': '372268079035c316fa196fd616e0ed9e72be6c29436f2dfdc7838248b4972e0b',
     'media.vcf': 'f9eb0d1111d377034ea0badb95a674aebd360ac70610e3412cb3deebae596e42',
     'no-uid.vcf': 'b4586ef489a034eed5dfaf1d80683da0b4aa13341e8381ad39b7808f26af1074',
     'phones.vcf': '1aa7d03d8820bdd52d4b365a4728c2fbe20b9cecd995f619463f2b0be3577c69',
     'sample.vcf': '33e09f1be7356e41384009fc36aaa7f1d121db83c5ca6f752e046736fdf0b831',
-    'vendors.vcf': '80039c1335be8f01e5f539d1972b01633d9af420b14a6f423e4d9fe3d2e2e157',
+    'vendors.vcf': '010ba7d077dcd4c3d16600671d0eb67f409899fb604ad82982b3d3ea273d3e8a',
   }
   for (const [name, hash] of Object.entries(baselineHashes)) {
     const text = readFileSync(new NodeURL(`../examples/${name}`, import.meta.url), 'utf8')
@@ -4696,6 +5061,505 @@ console.log('\n== vCard 4.0 export and import/export checks ==')
   const newFile = get(files).find((file) => file.id === newFileId)
   check('a new empty file has no check field', newFile?.check === undefined, true)
   closeFile(newFileId)
+}
+
+console.log('\n== vCard correctness: known failures from AUDIT.md COR-1, COR-2, COR-6, COR-15..COR-22 ==')
+{
+  // These assertions state the RFC-correct behaviour, so they fail until the
+  // parser/writer fixes land. Each label names the AUDIT.md finding.
+  const specCard = (lines, version = '3.0') =>
+    ['BEGIN:VCARD', `VERSION:${version}`, ...lines, 'END:VCARD', ''].join('\r\n')
+  const parseOne = (text) => parseVCardFile(text).contacts[0]
+
+  // COR-1: a nested BEGIN:VCARD must not discard the outer card.
+  const nested = parseVCardFile(
+    ['BEGIN:VCARD', 'VERSION:3.0', 'FN:Outer', 'BEGIN:VCARD', 'VERSION:3.0', 'FN:Inner', 'END:VCARD', 'END:VCARD', ''].join('\r\n')
+  ).contacts
+  check('COR-1: a nested BEGIN does not drop the outer card', nested.length, 2)
+  check('COR-1: the outer card keeps its FN', nested[0]?.fn, 'Outer')
+
+  // COR-2: a quoted-printable soft line break continues the previous value.
+  const softTel = parseOne(
+    ['BEGIN:VCARD', 'VERSION:3.0', 'FN:S', 'N:S;;;;', 'TEL;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:555=', '1234', 'END:VCARD', ''].join('\r\n')
+  )
+  check('COR-2: a soft-broken TEL is joined and decoded', softTel.tel[0]?.value, '5551234')
+  const softNote = parseOne(
+    ['BEGIN:VCARD', 'VERSION:3.0', 'FN:S', 'N:S;;;;', 'NOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:first line=', 'second line', 'END:VCARD', ''].join('\r\n')
+  )
+  check('COR-2: a soft-break continuation is not kept as a stray line', softNote.unknownLines.length, 0)
+
+  // COR-6: parameter values may be quoted and may contain ':' and ','.
+  const quotedColon = parseOne(specCard(['FN:Q', 'N:Q;;;;', 'TEL;TYPE="a:b":555']))
+  check('COR-6: a quoted parameter does not split the value at its colon', quotedColon.tel[0]?.value, '555')
+  const quotedTypes = parseOne(specCard(['FN:Q', 'N:Q;;;;', 'TEL;TYPE="voice,cell":555']))
+  check('COR-6: quotes are not stored as part of a TYPE value', quotedTypes.tel[0]?.type, 'voice, cell')
+
+  // COR-15: an escaped semicolon inside N is one component's data, not a separator.
+  const escapedN = parseOne(specCard(['FN:Jane; Doe', 'N:Doe\\; Smith;Jane;;;']))
+  check('COR-15: N family keeps an escaped semicolon', escapedN.n.family, 'Doe; Smith')
+  check('COR-15: an escaped semicolon does not shift N given into additional', escapedN.n.given, 'Jane')
+
+  // COR-16: a parameter cozy-vcard does not model must not delete the field.
+  const withParams = parseOne(
+    specCard([
+      'FN:Param Person',
+      'N:Person;Param;;;',
+      'NOTE;LANGUAGE=en:hello',
+      'TITLE;LANGUAGE=fr:Patron',
+      'ORG;TYPE=work:Acme',
+      'NICKNAME;TYPE=work:Al',
+    ])
+  )
+  check('COR-16: NOTE with a LANGUAGE parameter is kept', withParams.note, 'hello')
+  check('COR-16: TITLE with a LANGUAGE parameter is kept', withParams.title, 'Patron')
+  check('COR-16: ORG with a TYPE parameter is kept', withParams.org, 'Acme')
+  check('COR-16: NICKNAME with a TYPE parameter is kept', withParams.nickname, 'Al')
+  const paramFn = parseOne(specCard(['FN;LANGUAGE=en:Param Person', 'N:Person;Param;;;']))
+  check('COR-16: FN with a LANGUAGE parameter is kept', paramFn.fn, 'Param Person')
+
+  // COR-17: quoted-printable values on modeled and X- fields are never decoded.
+  const qpFields = parseOne(
+    specCard([
+      'FN:QP Fields',
+      'N:Fields;QP;;;',
+      'TEL;ENCODING=QUOTED-PRINTABLE:555=2D1234',
+      'EMAIL;ENCODING=QUOTED-PRINTABLE:a=40b.com',
+      'X-NOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Jos=C3=A9',
+    ])
+  )
+  check('COR-17: a QP-encoded TEL is decoded', qpFields.tel[0]?.value, '555-1234')
+  check('COR-17: a QP-encoded EMAIL is decoded', qpFields.email[0]?.value, 'a@b.com')
+  check('COR-17: a QP-encoded X- field is decoded', qpFields.custom[0]?.value, 'José')
+
+  // COR-18: text produced by QP decoding must be escaped before it is written.
+  const qpCategories = parseVCardFile(
+    specCard(['FN:Cats', 'N:Cats;;;;', 'CATEGORIES;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:A=5C B'], '4.0')
+  ).contacts
+  const qpCategoriesOut = serializeVCardFile(qpCategories, '4.0')
+  check(
+    'COR-18: a QP-decoded backslash survives the export',
+    getCategories(parseVCardFile(qpCategoriesOut).contacts[0]).join('|'),
+    'A\\ B'
+  )
+
+  // COR-19: CHARSET may be a quoted-string parameter value.
+  const quotedCharsetOut = serializeVCardFile(
+    parseVCardFile(
+      specCard(['FN:Charset', 'N:Charset;;;;', 'CATEGORIES;ENCODING=QUOTED-PRINTABLE;CHARSET="ISO-8859-1":Jos=E9'], '4.0')
+    ).contacts,
+    '4.0'
+  )
+  check('COR-19: a quoted CHARSET parameter is honored', quotedCharsetOut.includes('CATEGORIES:José'), true)
+
+  // COR-20: a BOM before a card other than the first must not blank its fields.
+  const bomSecond = parseVCardFile(vcard('First') + '\uFEFF' + vcard('Second', 'TEL:555-0100\n')).contacts
+  check('COR-20: a BOM before a later card does not replace its FN', bomSecond[1]?.fn, 'Second')
+
+  // COR-21: ORG's second component (unit/department) must survive the export.
+  const orgUnit = parseOne(specCard(['FN:O', 'N:O;;;;', 'ORG:Acme;Sales']))
+  check('COR-21: an ORG sub-unit is not silently dropped', serializeVCardFile([orgUnit]).includes('Sales'), true)
+
+  // COR-22: components beyond N's 5 / ADR's 7 must not be silently truncated.
+  const overlong = parseOne(specCard(['FN:X', 'N:a;b;c;d;e;f', 'ADR:1;2;3;4;5;6;7;8']))
+  const overlongOut = serializeVCardFile([overlong], '3.0')
+  check('COR-22: a 6-component N keeps its extra component', overlongOut.includes('N:a;b;c;d;e;f'), true)
+  check('COR-22: an 8-component ADR keeps its extra component', overlongOut.includes('ADR:1;2;3;4;5;6;7;8'), true)
+}
+
+console.log('\n== vCard correctness: SEC-3, COR-3, COR-7, COR-8, COR-10, COR-12..COR-14, QUAL-1, QUAL-2, QUAL-7 ==')
+{
+  const specCard = (lines, version = '3.0') =>
+    ['BEGIN:VCARD', `VERSION:${version}`, ...lines, 'END:VCARD', ''].join('\r\n')
+  const parseOne = (text) => parseVCardFile(text).contacts[0]
+
+  // SEC-3: the writer must not let CR inject a property line.
+  const crContact = plainContact({
+    id: 'c-cr',
+    fn: 'Alice\rX-INJECT:1',
+    n: { family: 'Alice', given: '', additional: '', prefix: '', suffix: '' },
+  })
+  const crOut = serializeVCardFile([crContact])
+  check('SEC-3: a CR in FN cannot inject a property line', crOut.includes('\rX-INJECT'), false)
+  check('SEC-3: the CR is written as an escaped newline', crOut.includes('FN:Alice\\nX-INJECT:1'), true)
+  // A malformed structural marker in the body must not be written back as a
+  // second card boundary that truncates the card for lenient readers.
+  const markerContact = parseOne(specCard(['FN:M', 'N:M;;;;', 'END:VCARD injected']))
+  const markerOut = serializeVCardFile([markerContact])
+  check('SEC-3: a body END:VCARD marker cannot add a boundary', markerOut.split('END:VCARD').length - 1, 1)
+
+  // COR-3: a 4.0 data: URI without ;base64 must be percent-decoded and encoded.
+  const dataUri = parseOne(specCard(['FN:P', 'N:P;;;;', 'PHOTO:data:image/jpeg,not-base64-bytes'], '4.0'))
+  const dataUriOut = serializeVCardFile([dataUri], '3.0')
+  check(
+    'COR-3: a non-base64 data URI is base64-encoded for 3.0',
+    dataUriOut.includes(`PHOTO;ENCODING=b;TYPE=JPEG:${Buffer.from('not-base64-bytes').toString('base64')}`),
+    true
+  )
+
+  // COR-7: TYPE tokens must be valid (or quoted), including converted labels.
+  const badType = parseOne(specCard(['FN:T', 'N:T;;;;', 'TEL;TYPE=a=b<c\\d:555']))
+  const badTypeOut = serializeVCardFile([badType])
+  const badTypeLine = badTypeOut.split('\r\n').find((line) => line.startsWith('TEL'))
+  check('COR-7: an invalid TYPE token is quoted instead of emitted raw', badTypeLine?.startsWith('TEL;TYPE="'), true)
+  check('COR-7: the quoted TYPE re-parses', badTypeLine?.includes('"A=B<C\\\\D"'), true)
+
+  // COR-8: FN is optional in 2.1, so its absence is a warning there.
+  const twoOne = checkVcardText(
+    ['BEGIN:VCARD', 'VERSION:2.1', 'N:Smith;Jane;;;', 'TEL:555-0100', 'END:VCARD', ''].join('\r\n')
+  )
+  check(
+    'COR-8: a 2.1 card without FN reports a warning',
+    twoOne.issues.some((issue) => issue.code === 'missing-fn' && issue.severity === 'warning'),
+    true
+  )
+  check(
+    'COR-8: a 2.1 card without FN is not an error',
+    twoOne.issues.some((issue) => issue.code === 'missing-fn' && issue.severity === 'error'),
+    false
+  )
+
+  // COR-10: a synthesized FN is display-only and must not be exported.
+  const noFn = parseOne(specCard(['N:Smith;Jane;;;', 'TEL:555-0100'], '2.1'))
+  check('COR-10: a synthesized FN is still shown', noFn.fn, 'Jane Smith')
+  check('COR-10: a synthesized FN is not written on export', serializeVCardFile([noFn], '3.0').includes('\r\nFN:'), false)
+
+  // COR-12: a truncated QP value must not erase the other fields.
+  const truncated = parseOne(
+    specCard([
+      'FN:Alice Smith',
+      'N:Smith;Alice;;;',
+      'ORG:Acme',
+      'TITLE:Dev',
+      'NOTE;ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:=',
+    ])
+  )
+  check(
+    'COR-12: FN/N/ORG/TITLE survive a truncated QP line',
+    [truncated.fn, truncated.n.family, truncated.org, truncated.title].join('|'),
+    'Alice Smith|Smith|Acme|Dev'
+  )
+
+  // COR-13: unknown parameters on modeled properties are re-emitted.
+  const withExtras = parseOne(
+    specCard([
+      'FN:Params',
+      'N:Params;;;;',
+      'TEL;TYPE=VOICE;LANGUAGE=fr;X-FOO=bar:+331234',
+      'URL;MEDIATYPE=text/html:https://example.com',
+      'ADR;LABEL=here:;;1 St;City;;;',
+      'X-CUSTOM;TYPE=ABC;X-P=1:value',
+    ])
+  )
+  const withExtrasOut = serializeVCardFile([withExtras])
+  check('COR-13: TEL keeps LANGUAGE and X-FOO', withExtrasOut.includes('LANGUAGE=fr') && withExtrasOut.includes('X-FOO=bar'), true)
+  check('COR-13: URL keeps MEDIATYPE', withExtrasOut.includes('MEDIATYPE=text/html'), true)
+  check('COR-13: ADR keeps LABEL', withExtrasOut.includes('LABEL=here'), true)
+  check('COR-13: an X- field keeps X-P', withExtrasOut.includes('X-P=1'), true)
+
+  // COR-14: one contact missing n/arrays must not abort the whole export.
+  let partialOut = ''
+  try {
+    partialOut = serializeVCardFile([{ fn: 'Partial' }])
+  } catch {
+    partialOut = ''
+  }
+  check('COR-14: a contact missing n/arrays still serializes', partialOut.includes('FN:Partial'), true)
+
+  // QUAL-1: the export check must see a changed photo MIME.
+  const mimeSource = plainContact({
+    id: 'c-mime',
+    fn: 'Mime',
+    n: { family: 'Mime', given: '', additional: '', prefix: '', suffix: '' },
+    unknownLines: ['PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ'],
+  })
+  const mimeText = specCard(['FN:Mime', 'N:Mime;;;;', 'PHOTO;ENCODING=b;TYPE=PNG:/9j/4AAQ'])
+  check('QUAL-1: a changed photo MIME fails the export check', checkExportedContacts([mimeSource], mimeText, '3.0').ok, false)
+
+  // QUAL-2: ENCODING=b with a non-base64 payload is invalid output.
+  const badBase64Source = plainContact({
+    id: 'c-b64',
+    fn: 'B64',
+    n: { family: 'B64', given: '', additional: '', prefix: '', suffix: '' },
+    unknownLines: ['PHOTO;ENCODING=b;TYPE=JPEG:AAAA'],
+  })
+  const badBase64Text = specCard(['FN:B64', 'N:B64;;;;', 'PHOTO;ENCODING=b;TYPE=JPEG:not-base64!!'])
+  const badBase64Check = checkExportedContacts([badBase64Source], badBase64Text, '3.0')
+  check(
+    'QUAL-2: invalid base64 behind ENCODING=b is caught',
+    badBase64Check.differences.some((difference) => difference.expected === 'Valid base64 for ENCODING=b'),
+    true
+  )
+
+  // QUAL-7: a failed check pauses even without an onDifferences callback.
+  const malformedSource = plainContact({
+    id: 'c-badkey',
+    fn: 'Bad Key',
+    n: { family: 'Bad', given: 'Key', additional: '', prefix: '', suffix: '' },
+    custom: [{ id: 'x-bad', key: 'X:Y', value: 'v' }],
+  })
+  check(
+    'QUAL-7: a failed export check pauses without a callback',
+    exportOpenFile({ id: 'f-badkey', name: 'badkey.vcf', contacts: [malformedSource] }),
+    false
+  )
+}
+
+console.log('\n== phone, vendor and media correctness: known failures from AUDIT.md COR-23..COR-36 ==')
+{
+  // These assertions state the correct behaviour, so they fail until the
+  // findings are fixed. Each label names the AUDIT.md finding.
+  const specCard = (lines, version = '3.0') =>
+    ['BEGIN:VCARD', `VERSION:${version}`, ...lines, 'END:VCARD', ''].join('\r\n')
+  const parseOne = (text) => parseVCardFile(text).contacts[0]
+  const phone = (value, options) => normalizePhoneValue(value, options)
+
+  // COR-23: a trunk zero inside a +number must not survive cleaning.
+  check(
+    'COR-23: +44 (0) is cleaned to +44, not +440',
+    phone('+44 (0) 20 7946 0958', { cleanSeparators: true }).result,
+    '+442079460958'
+  )
+  check(
+    'COR-23: +44 (0) is not double-prefixed when internationalizing',
+    phone('+44 (0) 20 7946 0958', { toInternational: true, defaultIso: 'GB' }).result,
+    '+442079460958'
+  )
+  check(
+    'COR-23: +33 (0)1 is cleaned to +331',
+    phone('+33 (0)1 23 45 67 89', { cleanSeparators: true }).result,
+    '+33123456789'
+  )
+
+  // COR-24: "00" is not an IDD everywhere, and the remainder must be checked.
+  check(
+    'COR-24: an AU 0011 prefix is not read as +1',
+    phone('0011 44 20 7946 0958', { toInternational: true, defaultIso: 'AU' }).result,
+    '+442079460958'
+  )
+  check(
+    'COR-24: an unknown 00 prefix is skipped',
+    phone('0021 11 91234-5678', { toInternational: true }).status,
+    'skipped'
+  )
+  check(
+    'COR-24: an all-zero 00 value is skipped',
+    phone('000000', { toInternational: true }).status,
+    'skipped'
+  )
+
+  // COR-25: a number that already carries its calling code must not get a second.
+  check(
+    'COR-25: an SG number that already starts with 65 is not given a second 65',
+    phone('6591234567', { toInternational: true, defaultIso: 'SG' }).result,
+    '+6591234567'
+  )
+  check(
+    'COR-25: a short ES code is not prefixed with +34',
+    phone('116000', { toInternational: true, defaultIso: 'ES' }).status,
+    'skipped'
+  )
+  check(
+    'COR-25: a 6-digit NO value is not prefixed with +47',
+    phone('123456', { toInternational: true, defaultIso: 'NO' }).status,
+    'skipped'
+  )
+
+  // COR-26: national dialling conventions beyond "strip one trunk digit".
+  check(
+    'COR-26: an AR mobile 011 15 is written as +54911',
+    phone('011 15 1234-5678', { toInternational: true, defaultIso: 'AR' }).result,
+    '+5491112345678'
+  )
+  check(
+    'COR-26: a BR carrier code 021 is not an area code',
+    phone('021 11 91234-5678', { toInternational: true, defaultIso: 'BR' }).result,
+    '+5511912345678'
+  )
+  check(
+    'COR-26: a BY 8 0 trunk is not kept',
+    phone('8 029 123-45-67', { toInternational: true, defaultIso: 'BY' }).result,
+    '+375291234567'
+  )
+  check(
+    'COR-26: an IT mobile without a leading zero converts',
+    phone('345 123 4567', { toInternational: true, defaultIso: 'IT' }).result,
+    '+393451234567'
+  )
+
+  // COR-27: a national number must be inside its country's length range.
+  check(
+    'COR-27: a 6-digit MY value is not a full number',
+    phone('012345', { toInternational: true, defaultIso: 'MY' }).status,
+    'skipped'
+  )
+  check(
+    'COR-27: a 21-digit MY value is rejected',
+    phone('012345678901234567890', { toInternational: true, defaultIso: 'MY' }).status,
+    'skipped'
+  )
+
+  // COR-28: the calling-code table is missing São Tomé and Príncipe.
+  check('COR-28: São Tomé and Príncipe is in the calling-code table', findCountry('ST')?.code, '239')
+
+  // COR-29: vendor detection misattributes Apple and shared Apple keys.
+  check('COR-29: X-PHONETIC-FIRST-NAME is not only Android', detectVendor('X-PHONETIC-FIRST-NAME'), 'Apple')
+  check('COR-29: X-SOCIALPROFILE is an Apple key', detectVendor('X-SOCIALPROFILE'), 'Apple')
+  check('COR-29: X-AIM is an Apple key', detectVendor('X-AIM'), 'Apple')
+  check('COR-29: X-MSN is an Apple key', detectVendor('X-MSN'), 'Apple')
+  check('COR-29: X-SKYPE is an Apple key', detectVendor('X-SKYPE'), 'Apple')
+
+  // COR-30: an anniversary value must be a real date.
+  const invalidAnniversary = parseOne(
+    specCard([
+      'FN:Inv',
+      'N:Inv;;;;',
+      'item1.X-ABDATE:2019-13-45',
+      'item1.X-ABLabel:_$!<Anniversary>!$_',
+    ])
+  )
+  check(
+    'COR-30: an impossible anniversary date is not converted',
+    convertVendorFields([invalidAnniversary], ['anniversary']).total,
+    0
+  )
+
+  // COR-31: an empty or equal ANNIVERSARY, and multiple dates, must not
+  // block or half-apply the conversion.
+  const emptyAnniversary = parseOne(
+    specCard([
+      'FN:Empty',
+      'N:Empty;;;;',
+      'ANNIVERSARY:',
+      'item1.X-ABDATE:2020-07-02',
+      'item1.X-ABLabel:_$!<Anniversary>!$_',
+    ])
+  )
+  check(
+    'COR-31: an empty ANNIVERSARY does not block the conversion',
+    convertVendorFields([emptyAnniversary], ['anniversary']).total,
+    1
+  )
+
+  const equalAnniversary = parseOne(
+    specCard([
+      'FN:Equal',
+      'N:Equal;;;;',
+      'ANNIVERSARY:2020-07-02',
+      'item1.X-ABDATE:2020-07-02',
+      'item1.X-ABLabel:_$!<Anniversary>!$_',
+    ])
+  )
+  const equalOut = convertVendorFields([equalAnniversary], ['anniversary'], { removeOriginals: true })
+    .contacts[0]
+  check('COR-31: remove mode drops the duplicate vendor anniversary', equalOut.custom.length, 0)
+
+  const twoAnniversaries = parseOne(
+    specCard([
+      'FN:Two',
+      'N:Two;;;;',
+      'item1.X-ABDATE:2019-06-01',
+      'item1.X-ABLabel:_$!<Anniversary>!$_',
+      'item2.X-ABDATE:2020-07-02',
+      'item2.X-ABLabel:_$!<Anniversary>!$_',
+    ])
+  )
+  check(
+    'COR-31: two anniversary dates are treated as ambiguous',
+    convertVendorFields([twoAnniversaries], ['anniversary']).total,
+    0
+  )
+
+  // COR-32: the anniversary rule is 4.0-only; a 3.0 card must not gain it.
+  const anniversary30 = parseOne(
+    specCard([
+      'FN:Three',
+      'N:Three;;;;',
+      'item1.X-ABDATE:2019-06-01',
+      'item1.X-ABLabel:_$!<Anniversary>!$_',
+    ])
+  )
+  check(
+    'COR-32: a 4.0-only rule does not write ANNIVERSARY into a 3.0 card',
+    convertVendorFields([anniversary30], ['anniversary']).counts.anniversary,
+    0
+  )
+
+  // COR-33: converting the 1604 BDAY must not leave a second BDAY line.
+  const twoBirthdays = parseOne(
+    specCard(['FN:B', 'N:B;;;;', 'BDAY:1990-01-01', 'BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15'])
+  )
+  const birthdayOut = convertVendorFields([twoBirthdays], ['birthday-year']).contacts[0]
+  check(
+    'COR-33: the 1604 conversion does not leave two BDAY lines',
+    birthdayOut.unknownLines.filter((line) => line.toUpperCase().startsWith('BDAY')).length,
+    1
+  )
+
+  // COR-34: reduced birthdays are valid, and impossible dates are not written.
+  check('COR-34: BDAY YYYY-MM is a valid birthday', isValidBirthdayValue('1985-06'), true)
+  check('COR-34: BDAY YYYY is a valid birthday', isValidBirthdayValue('1985'), true)
+  check('COR-34: an impossible February date is not written', birthdayValueFromInput('2023-02-30', false), '')
+  check('COR-34: an impossible month/day is not written', birthdayValueFromInput('2023-13-45', false), '')
+  check(
+    'COR-34: an impossible date is not written without a year',
+    birthdayValueFromInput('2023-02-30', true),
+    ''
+  )
+
+  // COR-35: the write-side photo cap must match what can be displayed.
+  const emptyContact = { unknownLines: [], custom: [], tel: [], email: [], url: [], adr: [] }
+  const oversized = new Uint8Array(MAX_UPLOAD_PHOTO_BYTES + 1)
+  oversized[0] = 0xff
+  oversized[1] = 0xd8
+  oversized[2] = 0xff
+  check(
+    'COR-35: setPhoto rejects bytes above the upload cap',
+    setPhoto(emptyContact, oversized) === emptyContact,
+    true
+  )
+
+  const overDisplayCap = new Uint8Array(MAX_DISPLAY_PHOTO_BYTES + 1)
+  overDisplayCap[0] = 0xff
+  overDisplayCap[1] = 0xd8
+  overDisplayCap[2] = 0xff
+  check(
+    'COR-35: a photo accepted for upload can be displayed',
+    getPhotoInfo(setPhoto(emptyContact, overDisplayCap)).kind,
+    'embedded'
+  )
+
+  // COR-36: truncated signatures, later PHOTO lines and data: URIs.
+  const truncatedPhoto = parseOne(specCard(['FN:T', 'N:T;;;;', 'PHOTO;ENCODING=b;TYPE=JPEG:/9j/']))
+  check(
+    'COR-36: a 3-byte JPEG signature is not an embedded photo',
+    getPhotoInfo(truncatedPhoto).kind,
+    'invalid'
+  )
+
+  const onePixelPng =
+    'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=='
+  const firstInvalid = parseOne(
+    specCard([
+      'FN:F',
+      'N:F;;;;',
+      'PHOTO;ENCODING=b;TYPE=JPEG:AAAA',
+      `PHOTO;ENCODING=b;TYPE=PNG:${onePixelPng}`,
+    ])
+  )
+  check(
+    'COR-36: a valid second PHOTO is used when the first is invalid',
+    getPhotoInfo(firstInvalid).kind,
+    'embedded'
+  )
+
+  const dataUriPhoto = parseOne(
+    specCard(['FN:U', 'N:U;;;;', `PHOTO;VALUE=uri:data:image/png;base64,${onePixelPng}`])
+  )
+  check(
+    'COR-36: a base64 data: URI is embedded, not a link',
+    getPhotoInfo(dataUriPhoto).kind,
+    'embedded'
+  )
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)
