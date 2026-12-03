@@ -7,14 +7,59 @@
   let bId = $files.find((f) => f.id !== aId)?.id ?? ''
   let filter = ''
   let expandedKey = ''
+  let comparison = null
+  let pairRows = []
+  let compareError = ''
+  let comparing = false
+  let compareKey = ''
+  let compareToken = 0
 
   // No reactive writes here: the selects use the resolved file ids as their
   // values, so closing a file falls back safely without a reactive cycle.
   $: fileA = $files.find((f) => f.id === aId) ?? $files[0] ?? null
   $: fileB = $files.find((f) => f.id === bId && f.id !== fileA?.id) ?? $files.find((f) => f.id !== fileA?.id) ?? null
-  $: comparisonScan = safeCompareTwoFiles(fileA, fileB)
-  $: comparison = comparisonScan.result
-  $: compareError = comparisonScan.error
+
+  function compareKeyFor(a, b) {
+    if (!a || !b || a.id === b.id) return ''
+    return `${a.id}:${a.revision}|${b.id}:${b.revision}`
+  }
+
+  /** Both the comparison and the per-pair field diffs are expensive, so run
+   * them after the panel paints and cache by file revisions. */
+  async function runCompare() {
+    const key = compareKeyFor(fileA, fileB)
+    const token = ++compareToken
+    if (!key) {
+      comparison = null
+      pairRows = []
+      compareError = ''
+      compareKey = ''
+      comparing = false
+      return
+    }
+    if (key === compareKey) return
+    comparing = true
+    compareError = ''
+    comparison = null
+    pairRows = []
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (token !== compareToken) return
+    const scan = safeCompareTwoFiles(fileA, fileB)
+    if (token !== compareToken) return
+    if (scan.result) {
+      pairRows = scan.result.pairs.map((pair) => ({ ...pair, diffCount: countDiffs(pair.a, pair.b) }))
+    }
+    comparison = scan.result
+    compareError = scan.error
+    compareKey = key
+    comparing = false
+  }
+
+  $: {
+    fileA
+    fileB
+    runCompare()
+  }
 
   function safeCompareTwoFiles(a, b) {
     if (!a || !b || a.id === b.id) return { result: null, error: '' }
@@ -25,9 +70,6 @@
     }
   }
 
-  $: pairRows = comparison
-    ? comparison.pairs.map((pair) => ({ ...pair, diffCount: countDiffs(pair.a, pair.b) }))
-    : []
   $: q = filter.trim().toLowerCase()
   $: shownPairs = pairRows.filter(
     (pair) => hits(pair.a, q) || hits(pair.b, q) || (pair.detail ?? '').toLowerCase().includes(q)
@@ -114,6 +156,8 @@
 
   {#if compareError}
     <p class="hint error" role="alert">{compareError}</p>
+  {:else if comparing}
+    <p class="hint">Comparing files…</p>
   {:else if !comparison}
     <p class="hint">Open two different files to compare their contacts.</p>
   {:else}

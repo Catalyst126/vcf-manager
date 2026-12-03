@@ -2193,6 +2193,57 @@ console.log('\n== export selected contacts ==')
   check('5000 selected contacts re-parse', parseVCardFile(lastDownload.text).contacts.length, 5000)
 }
 
+console.log('\n== loadFiles: parallel reads ==')
+{
+  files.set([])
+  activeFileId.set(null)
+  selection.set(new Map())
+  history.clear()
+
+  const RealReader = global.FileReader
+  let activeReads = 0
+  let maxActiveReads = 0
+  global.FileReader = class {
+    readAsArrayBuffer(file) {
+      activeReads++
+      maxActiveReads = Math.max(maxActiveReads, activeReads)
+      setTimeout(() => {
+        const bytes = new TextEncoder().encode(String(file._text ?? ''))
+        this.result = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength)
+        activeReads--
+        this.onload?.()
+      }, file._delay ?? 0)
+    }
+  }
+
+  const slow = new FakeFile('parallel-slow.vcf', vcard('Slow First'))
+  slow._delay = 30
+  const fast = new FakeFile('parallel-fast.vcf', vcard('Fast Second'))
+  fast._delay = 0
+  let loaded = []
+  try {
+    loaded = await loadFiles([slow, fast])
+  } finally {
+    global.FileReader = RealReader
+  }
+
+  check('loadFiles reads every file concurrently', maxActiveReads, 2)
+  check(
+    'loadFiles returns files in input order',
+    loaded.map((f) => f.name).join(','),
+    'parallel-slow.vcf,parallel-fast.vcf'
+  )
+  check(
+    'loadFiles stores files in input order',
+    get(files).map((f) => f.name).join(','),
+    'parallel-slow.vcf,parallel-fast.vcf'
+  )
+
+  files.set([])
+  activeFileId.set(null)
+  history.clear()
+}
+
 console.log('\n== history: stack behavior ==')
 {
   history.clear()
@@ -2241,6 +2292,28 @@ console.log('\n== history: stack behavior ==')
   history.clear()
   check('clear empties the undo stack', history.canUndo(), false)
   check('clear empties the redo stack', history.canRedo(), false)
+}
+
+console.log('\n== history: byte budget ==')
+{
+  history.clear()
+  const chunk = 'x'.repeat(3 * 1024 * 1024)
+  for (let i = 0; i < 25; i++) {
+    history.push(`big ${i}`, [{ contacts: [{ id: `big-${i}`, raw: `${chunk}${i}` }] }])
+  }
+
+  let retained = 0
+  let oldest = null
+  while (history.canUndo()) {
+    const step = history.undo({})
+    if (step) {
+      retained++
+      oldest = step.label
+    }
+  }
+  check('the byte budget drops old snapshots before the 50-step cap', retained < 25, true)
+  check('the byte budget keeps the newest snapshots', oldest !== 'big 0', true)
+  history.clear()
 }
 
 console.log('\n== history: keyboard shortcuts and focus ==')
@@ -2751,6 +2824,15 @@ console.log('\n== history: no-op operations and bad input ==')
     addMissingUids(noopFile.id) === 0 && history.canUndo() === false,
     true
   )
+
+  history.clear()
+  const rawOnly = noopFile.contacts[0]
+  check(
+    'a raw-only edit reports no change',
+    updateContact(noopFile.id, rawOnly.id, { ...rawOnly, raw: `${rawOnly.raw}\n` }),
+    false
+  )
+  check('a raw-only edit creates no undo step', history.canUndo(), false)
 
   history.clear()
   check('file-state undo with no history returns null', undo(), null)

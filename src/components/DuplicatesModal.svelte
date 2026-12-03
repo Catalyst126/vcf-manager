@@ -11,6 +11,7 @@
   import { MATCH_REASON_LABELS } from '../lib/compare.js'
   import ContactDiff from './ContactDiff.svelte'
   import { modal, rememberModalTrigger } from './modal.js'
+  import { onMount } from 'svelte'
 
   export let file
   export let onClose = () => {}
@@ -22,6 +23,10 @@
   let confirmation = null
   let dialogEl
   let message = ''
+  let allGroups = []
+  let scanError = ''
+  let scanning = true
+  let scanToken = 0
 
   function scanDuplicateGroups(contacts, nameOnly) {
     try {
@@ -31,9 +36,22 @@
     }
   }
 
-  $: duplicateScan = scanDuplicateGroups(file?.contacts, matchNameOnly)
-  $: allGroups = duplicateScan.groups
-  $: scanError = duplicateScan.error
+  async function runScan() {
+    const token = ++scanToken
+    scanning = true
+    scanError = ''
+    allGroups = []
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (token !== scanToken) return
+    const result = scanDuplicateGroups(file?.contacts, matchNameOnly)
+    if (token !== scanToken) return
+    allGroups = result.groups
+    scanError = result.error
+    scanning = false
+  }
+
+  onMount(runScan)
+
   $: groups = allGroups.filter((group) => !hiddenGroupIds.has(group.id))
 
   $: resolvedPrimaryIds = new Map(
@@ -123,6 +141,7 @@
     choiceOverrides = new Map()
     confirmation = null
     message = ''
+    runScan()
   }
 
   function hideGroup(group) {
@@ -261,7 +280,11 @@
   <div class="dialog" bind:this={dialogEl} role="dialog" aria-label="Find duplicates" aria-modal="true" tabindex="-1">
     <p class="title">Find duplicates</p>
     <p class="summary">
-      {scanError ? 'Duplicate scan failed.' : `${allGroups.length} group${allGroups.length === 1 ? '' : 's'} of duplicate contacts found.`}
+      {scanning
+        ? 'Scanning for duplicates…'
+        : scanError
+          ? 'Duplicate scan failed.'
+          : `${allGroups.length} group${allGroups.length === 1 ? '' : 's'} of duplicate contacts found.`}
     </p>
 
     <label class="name-only">
@@ -296,6 +319,8 @@
           <button class="primary" on:click={confirmAction}>{confirmationButton}</button>
         </div>
       </div>
+    {:else if scanning}
+      <p class="hint">Scanning for duplicates…</p>
     {:else if groups.length === 0 && !scanError}
       <p class="hint">No duplicate contacts found.</p>
     {:else}

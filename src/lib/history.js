@@ -8,8 +8,18 @@ import { writable } from 'svelte/store'
 
 const LIMIT = 50
 
+/** Retained-payload budget in estimated bytes (strings counted as UTF-16).
+ * A photo-heavy file can otherwise keep ~50 full copies alive. */
+export const HISTORY_BYTE_LIMIT = 100 * 1024 * 1024
+
 let past = []
 let future = []
+
+/** Contact objects retained by any step -> how many steps reference them. */
+const contactRefs = new Map()
+/** Immutable contacts, so their payload size only needs to be computed once. */
+const contactBytesCache = new WeakMap()
+let retainedBytes = 0
 
 /** Reactive summary for the toolbar. */
 export const historyInfo = writable({
@@ -37,11 +47,89 @@ function refresh() {
   })
 }
 
+function contactBytes(contact) {
+  const cached = contactBytesCache.get(contact)
+  if (cached !== undefined) return cached
+  let bytes = 0
+  const stack = [contact]
+  const seen = new Set()
+  while (stack.length > 0) {
+    const value = stack.pop()
+    if (typeof value === 'string') {
+      bytes += value.length * 2
+    } else if (Array.isArray(value)) {
+      for (const item of value) stack.push(item)
+    } else if (value && typeof value === 'object') {
+      if (seen.has(value)) continue
+      seen.add(value)
+      for (const key of Object.keys(value)) stack.push(value[key])
+    }
+  }
+  contactBytesCache.set(contact, bytes)
+  return bytes
+}
+
+function contactsIn(snapshot) {
+  const contacts = []
+  if (!Array.isArray(snapshot)) return contacts
+  for (const file of snapshot) {
+    if (!file || !Array.isArray(file.contacts)) continue
+    for (const contact of file.contacts) {
+      if (contact && typeof contact === 'object') contacts.push(contact)
+    }
+  }
+  return contacts
+}
+
+function track(step) {
+  const contacts = contactsIn(step.snapshot)
+  for (const contact of contacts) {
+    const refs = contactRefs.get(contact) ?? 0
+    if (refs === 0) retainedBytes += contactBytes(contact)
+    contactRefs.set(contact, refs + 1)
+  }
+  step.contacts = contacts
+}
+
+function untrack(step) {
+  if (!step.contacts) return
+  for (const contact of step.contacts) {
+    const refs = contactRefs.get(contact) ?? 0
+    if (refs <= 1) {
+      contactRefs.delete(contact)
+      retainedBytes -= contactBytes(contact)
+    } else {
+      contactRefs.set(contact, refs - 1)
+    }
+  }
+  step.contacts = null
+}
+
+function dropOldest() {
+  const step = past.shift()
+  if (step) untrack(step)
+}
+
+function dropOldestFuture() {
+  const step = future.shift()
+  if (step) untrack(step)
+}
+
+function trim() {
+  while (past.length > LIMIT) dropOldest()
+  while (future.length > LIMIT) dropOldestFuture()
+  while (past.length > 1 && retainedBytes > HISTORY_BYTE_LIMIT) dropOldest()
+  while (future.length > 1 && retainedBytes > HISTORY_BYTE_LIMIT) dropOldestFuture()
+}
+
 /** Record the state before an operation. A new action clears redo. */
 export function push(label, snapshot) {
-  past.push({ label: normalizeLabel(label), snapshot })
-  if (past.length > LIMIT) past.splice(0, past.length - LIMIT)
+  const step = { label: normalizeLabel(label), snapshot }
+  track(step)
+  past.push(step)
+  for (const old of future) untrack(old)
   future = []
+  trim()
   refresh()
 }
 
@@ -49,7 +137,11 @@ export function push(label, snapshot) {
 export function undo(currentSnapshot) {
   const step = past.pop()
   if (!step) return null
-  future.push({ label: step.label, snapshot: currentSnapshot })
+  untrack(step)
+  const current = { label: step.label, snapshot: currentSnapshot }
+  track(current)
+  future.push(current)
+  trim()
   refresh()
   return step
 }
@@ -58,8 +150,11 @@ export function undo(currentSnapshot) {
 export function redo(currentSnapshot) {
   const step = future.pop()
   if (!step) return null
-  past.push({ label: step.label, snapshot: currentSnapshot })
-  if (past.length > LIMIT) past.splice(0, past.length - LIMIT)
+  untrack(step)
+  const current = { label: step.label, snapshot: currentSnapshot }
+  track(current)
+  past.push(current)
+  trim()
   refresh()
   return step
 }
@@ -79,6 +174,8 @@ export function labels() {
 export function clear() {
   past = []
   future = []
+  contactRefs.clear()
+  retainedBytes = 0
   refresh()
 }
 

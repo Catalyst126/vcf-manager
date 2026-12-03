@@ -214,27 +214,35 @@ function readAsBytes(file) {
   })
 }
 
-/** Load one or more File objects (from an <input type=file> or drop event). */
+/** Load one or more File objects (from an <input type=file> or drop event).
+ * Reads and parses every file at once; results are appended in input order. */
 export async function loadFiles(fileList) {
   const incoming = Array.from(fileList)
-  const loaded = []
-  for (const file of incoming) {
-    const bytes = await readAsBytes(file)
-    const decoded = decodeVcardBytes(bytes)
-    const { contacts, warnings, versionsSeen } = parseVCardFile(decoded.text)
+  const parsed = await Promise.all(
+    incoming.map(async (file) => {
+      const bytes = await readAsBytes(file)
+      const decoded = decodeVcardBytes(bytes)
+      const { contacts, warnings, versionsSeen } = parseVCardFile(decoded.text)
+      return {
+        name: file.name,
+        size: file.size,
+        contacts,
+        warnings,
+        versionsSeen,
+        check: checkVcardText(decoded.text),
+      }
+    })
+  )
+
+  const loaded = parsed.map((entry) => {
     const revision = newRevision()
-    loaded.push({
+    return {
       id: `f-${nextFileId++}`,
-      name: file.name,
-      size: file.size,
-      contacts,
-      warnings,
-      versionsSeen,
-      check: checkVcardText(decoded.text),
+      ...entry,
       revision,
       savedRevision: revision,
-    })
-  }
+    }
+  })
 
   if (loaded.length === 0) return loaded
   commit(
@@ -341,6 +349,39 @@ export function confirmClose() {
   if (pending) closeFile(pending.fileId)
 }
 
+/** Structural equality without allocating a serialized copy. */
+function sameValue(a, b) {
+  if (a === b) return true
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) if (!sameValue(a[i], b[i])) return false
+    return true
+  }
+  if (a && b && typeof a === 'object' && typeof b === 'object') {
+    const aKeys = Object.keys(a)
+    const bKeys = Object.keys(b)
+    if (aKeys.length !== bKeys.length) return false
+    for (const key of aKeys) {
+      if (!Object.prototype.hasOwnProperty.call(b, key)) return false
+      if (!sameValue(a[key], b[key])) return false
+    }
+    return true
+  }
+  return false
+}
+
+/** `raw` is the untouched original-source snapshot, so a difference there is
+ * not an edit. Everything else is compared field by field. */
+function sameContact(a, b) {
+  if (!a || !b) return false
+  const keys = new Set([...Object.keys(a), ...Object.keys(b)])
+  for (const key of keys) {
+    if (key === 'raw') continue
+    if (!sameValue(a[key], b[key])) return false
+  }
+  return true
+}
+
 /** Replace one contact in place after an inline edit. The caller (the
  * editor) supplies the whole updated contact object, so every field —
  * including ones the edit form didn't touch, like custom X- fields — comes
@@ -355,7 +396,7 @@ export function updateContact(fileId, contactId, updatedContact) {
     const original = file.contacts.find((c) => c.id === contactId)
     if (!original) return current
     // Saving without changing a value must not create an undo step.
-    if (JSON.stringify(original) === JSON.stringify(storedContact)) return current
+    if (sameContact(original, storedContact)) return current
     changed = true
     return current.map((f) =>
       f.id === fileId

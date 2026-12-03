@@ -3,6 +3,7 @@
   import { get } from 'svelte/store'
   import Sortable from 'sortablejs'
   import ContactRow from './ContactRow.svelte'
+  import VirtualList from './VirtualList.svelte'
   import BatchEditModal from './BatchEditModal.svelte'
   import GroupEditModal from './GroupEditModal.svelte'
   import DuplicatesModal from './DuplicatesModal.svelte'
@@ -39,7 +40,6 @@
   import { findDuplicateGroups } from '../lib/duplicates.js'
   import { settings } from '../lib/settings.js'
   import { exportOpenFile, exportSelectedContacts, downloadExportPlan } from '../lib/export-file.js'
-  import { buildSelectedExport } from '../lib/export-selected.js'
   import { checkVcardText, checkBannerText } from '../lib/vcard-check.js'
   import { serializeVCardFile } from '../lib/vcard-writer.js'
 
@@ -74,6 +74,16 @@
   let selectedExportMenuOpen = false
   let exportCheckPlan = null
   let panelError = ''
+  let virtualList
+  let cachedRevision = null
+  let missingUidCount = 0
+  let fileGroups = []
+  let ungroupedContacts = []
+  let scanningDuplicates = false
+  let duplicateScanRevision = null
+  let checkBusy = false
+  let exporting = false
+  let busyMessage = ''
 
   // Menu items unmount when their menu closes, so remember the stable
   // trigger button in the same menu wrapper before opening a dialog.
@@ -83,12 +93,16 @@
     rememberModalTrigger(wrap?.querySelector('button') ?? active)
   }
 
-  function exportFile(version = '3.0') {
+  async function exportFile(version = '3.0') {
+    if (exporting) return
     rememberMenuTrigger()
     exportMenuOpen = false
     panelError = ''
+    exporting = true
+    busyMessage = 'Preparing export…'
     let paused = false
     try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
       const started = exportOpenFile(file, version, {
         onDifferences: (plan) => {
           paused = true
@@ -98,16 +112,23 @@
       if (!started && !paused) panelError = 'The export could not start.'
     } catch {
       panelError = 'The export failed.'
+    } finally {
+      exporting = false
+      busyMessage = ''
     }
     if (!paused) rememberModalTrigger(null)
   }
 
-  function exportSelected(version = '3.0') {
+  async function exportSelected(version = '3.0') {
+    if (exporting) return
     rememberMenuTrigger()
     selectedExportMenuOpen = false
     panelError = ''
+    exporting = true
+    busyMessage = 'Preparing export…'
     let paused = false
     try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
       const started = exportSelectedContacts(file, sel, version, {
         onDifferences: (plan) => {
           paused = true
@@ -117,6 +138,9 @@
       if (!started && !paused) panelError = 'The selected contacts could not be exported.'
     } catch {
       panelError = 'The export failed.'
+    } finally {
+      exporting = false
+      busyMessage = ''
     }
     if (!paused) rememberModalTrigger(null)
   }
@@ -127,16 +151,27 @@
     if (plan) downloadExportPlan(plan)
   }
 
-  function openFileCheck() {
+  async function openFileCheck() {
     rememberMenuTrigger()
     uidMenuOpen = false
     panelError = ''
+    if (file.check) {
+      checkData = file.check
+      checkOpen = true
+      return
+    }
+    checkBusy = true
+    busyMessage = 'Checking file…'
     try {
-      checkData = file.check ?? checkVcardText(serializeVCardFile(file.contacts))
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      checkData = checkVcardText(serializeVCardFile(file.contacts))
       checkOpen = true
     } catch {
       panelError = 'Could not check this file.'
       rememberModalTrigger(null)
+    } finally {
+      checkBusy = false
+      busyMessage = ''
     }
   }
 
@@ -144,9 +179,12 @@
   $: checkErrors = file.check?.totals?.error ?? 0
   $: checkBanner = checkBannerText(checkErrors)
 
-  $: missingUidCount = countMissingUid(file)
-  $: fileGroups = collectGroupCounts(file.contacts)
-  $: ungroupedContacts = file.contacts.filter((c) => getCategories(c).length === 0)
+  $: if (file.revision !== cachedRevision) {
+    cachedRevision = file.revision
+    missingUidCount = countMissingUid(file)
+    fileGroups = collectGroupCounts(file.contacts)
+    ungroupedContacts = file.contacts.filter((c) => getCategories(c).length === 0)
+  }
   $: ungroupedCount = ungroupedContacts.length
   $: if (file.id !== lastFileId) {
     lastFileId = file.id
@@ -157,7 +195,9 @@
     ungroupedEditOpen = false
     duplicatesOpen = false
     duplicateGroupsCount = 0
+    duplicateScanRevision = null
     duplicateScanError = ''
+    scanningDuplicates = false
     removeFieldsOpen = false
     vendorFieldsOpen = false
     vendorConvertOpen = false
@@ -170,6 +210,9 @@
     selectedExportMenuOpen = false
     exportCheckPlan = null
     panelError = ''
+    checkBusy = false
+    exporting = false
+    busyMessage = ''
   }
   $: if (
     groupFilter &&
@@ -209,22 +252,32 @@
     uidMenuOpen = false
   }
 
-  $: needle = query.trim().toLowerCase()
-  $: filterGroupKey = groupFilter.toLowerCase()
-  $: visible = file.contacts.filter((c) => {
-    if (needle) {
-      const haystack = [
-        c.fn,
-        c.org,
-        c.note,
-        ...c.tel.map((t) => t.value),
-        ...c.email.map((e) => e.value),
-        ...c.adr.map((a) => a.display),
+  const searchTextCache = new WeakMap()
+
+  /** Contacts are immutable after commit, so the lowercase haystack only
+   * needs to be built once per contact object. */
+  function searchText(contact) {
+    let text = searchTextCache.get(contact)
+    if (text === undefined) {
+      text = [
+        contact.fn,
+        contact.org,
+        contact.note,
+        ...contact.tel.map((t) => t.value),
+        ...contact.email.map((e) => e.value),
+        ...contact.adr.map((a) => a.display),
       ]
         .join(' ')
         .toLowerCase()
-      if (!haystack.includes(needle)) return false
+      searchTextCache.set(contact, text)
     }
+    return text
+  }
+
+  $: needle = query.trim().toLowerCase()
+  $: filterGroupKey = groupFilter.toLowerCase()
+  $: visible = file.contacts.filter((c) => {
+    if (needle && !searchText(c).includes(needle)) return false
     if (!groupFilter) return true
     const groups = getCategories(c)
     if (groupFilter === '__none__') return groups.length === 0
@@ -233,9 +286,6 @@
 
   $: sel = $selection.get(file.id) ?? new Set()
   $: selectedIds = [...sel]
-  $: selectedExport = buildSelectedExport(file, sel)
-  $: selectedContacts = selectedExport.contacts
-  $: selectedFileContacts = file.contacts.filter((c) => sel.has(c.id))
   $: allVisibleSelected = visible.length > 0 && visible.every((c) => sel.has(c.id))
   $: if (selectAllEl) selectAllEl.indeterminate = !allVisibleSelected && visible.some((c) => sel.has(c.id))
   $: otherFiles = $files.filter((f) => f.id !== file.id)
@@ -305,17 +355,26 @@
     ungroupedEditOpen = true
   }
 
-  function toggleActionsMenu() {
-    if (!uidMenuOpen) {
-      duplicateScanError = ''
-      try {
-        duplicateGroupsCount = findDuplicateGroups(file.contacts).length
-      } catch {
-        duplicateGroupsCount = null
-        duplicateScanError = 'Could not scan for duplicates.'
-      }
+  async function toggleActionsMenu() {
+    if (uidMenuOpen) {
+      uidMenuOpen = false
+      return
     }
-    uidMenuOpen = !uidMenuOpen
+    uidMenuOpen = true
+    if (duplicateScanRevision === file.revision) return
+    duplicateScanError = ''
+    scanningDuplicates = true
+    const revision = file.revision
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 0))
+      duplicateGroupsCount = findDuplicateGroups(file.contacts).length
+      if (file.revision === revision) duplicateScanRevision = revision
+    } catch {
+      duplicateGroupsCount = null
+      duplicateScanError = 'Could not scan for duplicates.'
+    } finally {
+      scanningDuplicates = false
+    }
   }
 
   function openDuplicates() {
@@ -387,9 +446,12 @@
   }
 
   onMount(() => {
+    listEl = virtualList?.getScroller()
+    if (!listEl) return
     sortable = Sortable.create(listEl, {
       group: { name: DRAG_GROUP, pull: 'clone', put: true },
       handle: '.drag-handle',
+      draggable: '.virtual-row',
       sort: false, // reordering contacts within a file isn't a feature yet
       animation: 150,
       onAdd(evt) {
@@ -460,12 +522,12 @@
     </select>
     <span class="count">{visible.length} / {file.contacts.length} contacts</span>
     <div class="menu-wrap" use:clickOutsideExport>
-      <button class="export-btn" disabled={file.contacts.length === 0} on:click={() => exportFile('3.0')}>
+      <button class="export-btn" disabled={file.contacts.length === 0 || exporting} on:click={() => exportFile('3.0')}>
         Export (.vcf, 3.0)
       </button>
       <button
         class="export-caret"
-        disabled={file.contacts.length === 0}
+        disabled={file.contacts.length === 0 || exporting}
         on:click={() => (exportMenuOpen = !exportMenuOpen)}
         aria-label="Export options"
         aria-haspopup="menu"
@@ -500,13 +562,15 @@
 
       {#if uidMenuOpen}
         <div class="menu" role="menu" use:popover={() => (uidMenuOpen = false)}>
-          <button class="menu-item" role="menuitem" on:click={openFileCheck}>
-            Check file…
+          <button class="menu-item" role="menuitem" on:click={openFileCheck} disabled={checkBusy}>
+            {checkBusy ? 'Checking file…' : 'Check file…'}
           </button>
-          <button class="menu-item" role="menuitem" on:click={openDuplicates}>
-            {duplicateGroupsCount === null
-              ? 'Find duplicates (scan failed)'
-              : `Find duplicates (${duplicateGroupsCount} groups)`}
+          <button class="menu-item" role="menuitem" on:click={openDuplicates} disabled={scanningDuplicates}>
+            {scanningDuplicates
+              ? 'Find duplicates (scanning…)'
+              : duplicateGroupsCount === null
+                ? 'Find duplicates (scan failed)'
+                : `Find duplicates (${duplicateGroupsCount} groups)`}
           </button>
           {#if duplicateScanError}
             <p class="menu-error" role="alert">{duplicateScanError}</p>
@@ -550,6 +614,10 @@
     <div class="uid-message" role="status">{vendorConvertMessage}</div>
   {/if}
 
+  {#if busyMessage}
+    <div class="uid-message" role="status">{busyMessage}</div>
+  {/if}
+
   {#if panelError}
     <div class="panel-error" role="alert">{panelError}</div>
   {/if}
@@ -577,14 +645,14 @@
         <button
           class="batch-btn"
           title="Includes selected contacts hidden by the filter."
-          disabled={!selectedExport.canExport}
+          disabled={sel.size === 0 || exporting}
           on:click={() => exportSelected('3.0')}
         >
-          Export selected ({selectedExport.count})
+          Export selected ({sel.size})
         </button>
         <button
           class="batch-btn export-caret"
-          disabled={!selectedExport.canExport}
+          disabled={sel.size === 0 || exporting}
           on:click={() => (selectedExportMenuOpen = !selectedExportMenuOpen)}
           aria-label="Selected export options"
           aria-haspopup="menu"
@@ -610,7 +678,7 @@
 
   {#if groupEditOpen}
     <GroupEditModal
-      contacts={selectedContacts}
+      contacts={file.contacts.filter((c) => sel.has(c.id))}
       fileContacts={file.contacts}
       onApply={applyGroups}
       onCancel={() => (groupEditOpen = false)}
@@ -636,7 +704,7 @@
   {#if removeFieldsOpen}
     <RemoveFieldsModal
       fileContacts={file.contacts}
-      selectedContacts={selectedFileContacts}
+      selectedContacts={file.contacts.filter((c) => sel.has(c.id))}
       onApply={applyRemoveFields}
       onCancel={() => (removeFieldsOpen = false)}
     />
@@ -645,7 +713,7 @@
   {#if vendorFieldsOpen}
     <VendorCleanupModal
       fileContacts={file.contacts}
-      selectedContacts={selectedFileContacts}
+      selectedContacts={file.contacts.filter((c) => sel.has(c.id))}
       onApply={applyVendorFields}
       onCancel={() => (vendorFieldsOpen = false)}
     />
@@ -654,7 +722,7 @@
   {#if vendorConvertOpen}
     <VendorConvertModal
       fileContacts={file.contacts}
-      selectedContacts={selectedFileContacts}
+      selectedContacts={file.contacts.filter((c) => sel.has(c.id))}
       onApply={applyVendorConvert}
       onCancel={() => (vendorConvertOpen = false)}
     />
@@ -663,7 +731,7 @@
   {#if phoneNormalizeOpen}
     <PhoneNormalizeModal
       fileContacts={file.contacts}
-      selectedContacts={selectedFileContacts}
+      selectedContacts={file.contacts.filter((c) => sel.has(c.id))}
       onApply={applyPhoneNormalize}
       onCancel={() => (phoneNormalizeOpen = false)}
     />
@@ -681,15 +749,17 @@
     />
   {/if}
 
-  <div class="list" bind:this={listEl} data-file-id={file.id}>
-    {#each visible as contact (contact.id)}
-      <ContactRow {contact} fileId={file.id} on:movetofile={(event) => openMovePicker(event.detail)} />
-    {:else}
-      <div class="empty">
-        {query || groupFilter ? 'No contacts match the current filters.' : 'No contacts.'}
-      </div>
-    {/each}
-  </div>
+  <VirtualList bind:this={virtualList} items={visible} fileId={file.id} let:item>
+    <ContactRow
+      contact={item}
+      fileId={file.id}
+      selected={sel.has(item.id)}
+      on:movetofile={(event) => openMovePicker(event.detail)}
+    />
+    <div slot="empty" class="empty">
+      {query || groupFilter ? 'No contacts match the current filters.' : 'No contacts.'}
+    </div>
+  </VirtualList>
 </div>
 
 <style>
@@ -987,12 +1057,6 @@
     padding: 5px 8px;
     font-size: 12.5px;
     max-width: 160px;
-  }
-
-  .list {
-    flex: 1;
-    overflow-y: auto;
-    min-height: 0;
   }
 
   .empty {

@@ -1,12 +1,13 @@
 <script>
   import { createEventDispatcher, onDestroy } from 'svelte'
   import ContactEditor from './ContactEditor.svelte'
-  import { updateContact, selection, toggleSelect } from '../lib/file-state.js'
+  import { updateContact, toggleSelect } from '../lib/file-state.js'
   import { getCategories } from '../lib/categories.js'
   import { getBirthday, getPhotoInfo } from '../lib/media-fields.js'
 
   export let contact
   export let fileId
+  export let selected = false
 
   const dispatch = createEventDispatcher()
 
@@ -15,11 +16,37 @@
   let editing = false
   let photoUrl = ''
   let photoBytes = null
+  let photo = { kind: 'none', bytes: null, mimeType: '' }
+  let photoSource = null
 
-  $: isSelected = $selection.get(fileId)?.has(contact.id) ?? false
+  /** The PHOTO line text changes only when the photo changes. When a contact
+   * has no PHOTO line, fall back to object identity so an edit still
+   * refreshes the row. */
+  function photoKey(value) {
+    const lines = value?.unknownLines
+    if (Array.isArray(lines)) {
+      let key = ''
+      for (const line of lines) {
+        if (typeof line === 'string' && /(?:^|\.)PHOTO[;:]/i.test(line)) key += `${line}\n`
+      }
+      if (key) return key
+    }
+    return value
+  }
+
   $: groups = getCategories(contact)
   $: birthday = getBirthday(contact)
-  $: photo = open ? getPhotoInfo(contact) : { kind: 'none', bytes: null, mimeType: '' }
+  $: source = open ? photoKey(contact) : null
+
+  $: if (!open) {
+    photo = { kind: 'none', bytes: null, mimeType: '' }
+    photoSource = null
+  }
+
+  $: if (open && source !== photoSource) {
+    photoSource = source
+    photo = getPhotoInfo(contact)
+  }
 
   $: {
     if (!open || photo.kind !== 'embedded' || !photo.bytes) {
@@ -54,12 +81,12 @@
   }
 </script>
 
-<div class="row" class:open class:selected={isSelected} data-contact-id={contact.id}>
+<div class="row" class:open class:selected={selected} data-contact-id={contact.id}>
   <div class="row-head">
     <input
       class="select-box"
       type="checkbox"
-      checked={isSelected}
+      checked={selected}
       on:change={() => toggleSelect(fileId, contact.id)}
       aria-label={`Select ${contact.fn}`}
     />

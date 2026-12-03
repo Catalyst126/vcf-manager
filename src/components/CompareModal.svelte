@@ -13,13 +13,53 @@
   let showMatches = false
   let result = null
   let actionError = ''
+  let comparison = null
+  let compareError = ''
+  let comparing = false
+  let compareKey = ''
+  let compareToken = 0
 
   $: targetFile = $files.find((f) => f.id === targetId) ?? $files[0] ?? null
   $: otherFiles = $files.filter((f) => f.id !== targetFile?.id)
   $: referenceFiles = otherFiles.filter((f) => selectedRefIds.includes(f.id))
-  $: comparisonScan = safeComparison(targetFile, referenceFiles, includeWeak)
-  $: comparison = comparisonScan.result
-  $: compareError = comparisonScan.error
+
+  function comparisonKey(target, refs, weak) {
+    if (!target || refs.length === 0) return ''
+    return `${target.id}:${target.revision}|${refs.map((f) => `${f.id}:${f.revision}`).join(',')}|${weak}`
+  }
+
+  /** Comparison is expensive, so run it after the dialog paints and only
+   * recompute when the file revisions or options actually change. */
+  async function runComparison() {
+    const key = comparisonKey(targetFile, referenceFiles, includeWeak)
+    const token = ++compareToken
+    if (!key) {
+      comparison = null
+      compareError = ''
+      compareKey = ''
+      comparing = false
+      return
+    }
+    if (key === compareKey) return
+    comparing = true
+    compareError = ''
+    comparison = null
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    if (token !== compareToken) return
+    const scan = safeComparison(targetFile, referenceFiles, includeWeak)
+    if (token !== compareToken) return
+    comparison = scan.result
+    compareError = scan.error
+    compareKey = key
+    comparing = false
+  }
+
+  $: {
+    targetFile
+    referenceFiles
+    includeWeak
+    runComparison()
+  }
 
   function safeComparison(target, refs, weak) {
     if (!target || refs.length === 0) return { result: null, error: '' }
@@ -116,6 +156,8 @@
 
         {#if !referenceFiles.length}
           <p class="hint">Choose at least one file to compare against.</p>
+        {:else if comparing}
+          <p class="hint">Comparing files…</p>
         {:else if !comparison}
           <p class="error" role="alert">{compareError || 'Could not compare these files.'}</p>
         {:else}
@@ -156,7 +198,7 @@
 
         <div class="actions">
           <button class="ghost" on:click={onClose}>Cancel</button>
-          <button class="primary" on:click={createCleaned} disabled={!comparison || comparison.remove.length === 0}>
+          <button class="primary" on:click={createCleaned} disabled={comparing || !comparison || comparison.remove.length === 0}>
             Create cleaned file
           </button>
         </div>
