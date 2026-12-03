@@ -1,7 +1,6 @@
-// settings.js — small localStorage-backed settings object. Room to grow:
-// anything added to DEFAULTS below is automatically persisted and merged
-// with whatever's already in storage, so old saved settings never crash a
-// newer build that adds more keys.
+// settings.js — small localStorage-backed settings object. Only the keys in
+// DEFAULTS are read back and validated, so old or tampered storage cannot
+// inject arbitrary values.
 
 import { writable } from 'svelte/store'
 
@@ -17,7 +16,14 @@ function load() {
   if (typeof localStorage === 'undefined') return { ...DEFAULTS }
   try {
     const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}')
-    return { ...DEFAULTS, ...stored }
+    if (!stored || typeof stored !== 'object' || Array.isArray(stored)) {
+      return { ...DEFAULTS }
+    }
+    return {
+      dragAction: DRAG_ACTIONS.includes(stored.dragAction)
+        ? stored.dragAction
+        : DEFAULTS.dragAction,
+    }
   } catch {
     return { ...DEFAULTS }
   }

@@ -2,7 +2,7 @@
 
 Local-only, client-side viewer for vCard (`.vcf`) contact files. No uploads, no server, no network calls, no telemetry — everything runs in your browser tab.
 
-Version history: [CHANGELOG.md](CHANGELOG.md).
+Version history: [CHANGELOG.md](CHANGELOG.md). Security policy: [SECURITY.md](SECURITY.md).
 
 ## Run it
 
@@ -22,6 +22,22 @@ A sample file with mixed vCard versions (2.1 / 3.0 / 4.0) is at `examples/sample
 See **ARCHITECTURE.md** for the internal contact data model, module map, and
 an honest list of where this build deviates from the original spec and why
 — read that before making changes, especially to `src/lib/`.
+
+## Privacy
+
+Everything runs in your browser tab. Contact files are read locally, parsed in memory, and never uploaded. There is no server component, no network request, no telemetry, and no analytics. Open files live only in memory; exporting writes a new file through your browser's download flow. The only persisted data is your drag-action preference in `localStorage` (`vcard-manager:settings`); contact data is never stored there. Clear it with your browser's site-data controls at any time.
+
+## Build from source
+
+Node.js `^20.19.0 || >=22.12.0` is required (the same range Vite 8 supports).
+
+```
+npm ci
+npm run build
+npm run preview
+```
+
+`npm ci` installs the exact locked dependencies, `npm run build` writes the static app to `dist/`, and `npm run preview` serves it at **http://127.0.0.1:4173**. Windows users can use `npm.cmd` instead of `npm` (for example, `npm.cmd ci`).
 
 ## Parser note
 

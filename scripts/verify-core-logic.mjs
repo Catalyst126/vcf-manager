@@ -1659,27 +1659,49 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
   check('a merge folds group names that differ only by case', getCategories(caseMerged).length, 1)
 }
 
-console.log('\n== build hardening: CSP source checks ==')
+console.log('\n== build hardening: CSP and security headers ==')
 {
   const viteConfig = readFileSync(new URL('../vite.config.js', import.meta.url), 'utf8')
   const sourceIndex = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
   check(
-    'vite config injects the CSP only for builds',
-    viteConfig.includes('transformIndexHtml') && viteConfig.includes("apply: 'build'")
+    'the source index.html carries the fallback CSP meta tag',
+    sourceIndex.includes('http-equiv="Content-Security-Policy"')
   )
   check(
-    'vite config contains the required CSP policy',
-    viteConfig.includes("default-src 'none'") &&
-      viteConfig.includes("script-src 'self'") &&
-      viteConfig.includes("style-src 'self' 'unsafe-inline'") &&
-      viteConfig.includes("img-src 'self' data: blob:") &&
-      viteConfig.includes("font-src 'self'") &&
-      viteConfig.includes("connect-src 'self'") &&
-      viteConfig.includes("object-src 'none'") &&
-      viteConfig.includes("base-uri 'none'") &&
-      viteConfig.includes("form-action 'none'")
+    'the fallback CSP keeps inline styles and allows dev HMR',
+    sourceIndex.includes("default-src 'none'") &&
+      sourceIndex.includes("script-src 'self'") &&
+      sourceIndex.includes("style-src 'self' 'unsafe-inline'") &&
+      sourceIndex.includes("img-src 'self' blob: data:") &&
+      sourceIndex.includes("font-src 'self'") &&
+      sourceIndex.includes("connect-src 'self'") &&
+      sourceIndex.includes("object-src 'none'") &&
+      sourceIndex.includes("base-uri 'none'") &&
+      sourceIndex.includes("form-action 'none'")
   )
-  check('the source index.html does not carry the build-only CSP', !sourceIndex.includes('Content-Security-Policy'))
+  check(
+    'the CSP meta tag precedes the module script',
+    sourceIndex.indexOf('Content-Security-Policy') < sourceIndex.indexOf('type="module"')
+  )
+  check(
+    'the preview server sends the production CSP with frame-ancestors',
+    viteConfig.includes('configurePreviewServer') &&
+      viteConfig.includes("connect-src 'none'") &&
+      viteConfig.includes("frame-ancestors 'none'")
+  )
+  check(
+    'the preview server sends nosniff and no-referrer',
+    viteConfig.includes("'X-Content-Type-Options'") &&
+      viteConfig.includes("'nosniff'") &&
+      viteConfig.includes("'Referrer-Policy'") &&
+      viteConfig.includes("'no-referrer'")
+  )
+  check(
+    'the dev server is loopback-only on port 5173 with a strict port',
+    viteConfig.includes("host: '127.0.0.1'") &&
+      viteConfig.includes('port: 5173') &&
+      viteConfig.includes('strictPort: true')
+  )
 }
 
 console.log('\n== settings persistence ==')
@@ -1688,6 +1710,28 @@ console.log('\n== settings persistence ==')
   updateSetting('dragAction', 'move')
   check('updateSetting updates the store', get(settings).dragAction === 'move')
   check('updateSetting persists to localStorage', JSON.parse(storageBacking['vcard-manager:settings']).dragAction === 'move')
+}
+
+console.log('\n== settings validation (SEC-2) ==')
+{
+  const saved = storageBacking['vcard-manager:settings']
+
+  storageBacking['vcard-manager:settings'] =
+    '{"dragAction":"delete-everything","extra":"ignored","__proto__":{"polluted":1}}'
+  const { settings: tampered } = await import(`../src/lib/settings.js?sec2=${Date.now()}`)
+  check('SEC-2: an unknown dragAction falls back to copy', get(tampered).dragAction, 'copy')
+  check('SEC-2: unknown persisted keys are dropped', 'extra' in get(tampered), false)
+  check('SEC-2: persisted objects cannot pollute Object.prototype', ({}).polluted === undefined)
+
+  storageBacking['vcard-manager:settings'] = '{"dragAction":"ask"}'
+  const { settings: valid } = await import(`../src/lib/settings.js?sec2b=${Date.now()}`)
+  check('SEC-2: a valid dragAction is kept', get(valid).dragAction, 'ask')
+
+  storageBacking['vcard-manager:settings'] = 'null'
+  const { settings: nonObject } = await import(`../src/lib/settings.js?sec2c=${Date.now()}`)
+  check('SEC-2: non-object settings fall back to defaults', get(nonObject).dragAction, 'copy')
+
+  storageBacking['vcard-manager:settings'] = saved
 }
 
 console.log('\n== unsaved changes: revision tokens and the close dialog ==')
