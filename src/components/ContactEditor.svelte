@@ -9,10 +9,12 @@
     setPhoto,
     removePhoto,
     detectImageType,
+    getImageDimensions,
     isUploadImageType,
     isValidBirthdayValue,
     birthdayValueFromInput,
     MAX_UPLOAD_PHOTO_BYTES,
+    MAX_PHOTO_PIXELS,
   } from '../lib/media-fields.js'
 
   export let contact
@@ -108,23 +110,23 @@
         photoError = 'Photo could not be read.'
         return
       }
-      const header = new Uint8Array(await file.slice(0, 16).arrayBuffer())
+      // Read enough of the header to know the pixels before the browser
+      // decodes the full image.
+      const header = new Uint8Array(await file.slice(0, 65536).arrayBuffer())
       if (!isUploadImageType(detectImageType(header))) {
         photoError = 'Photo could not be read.'
         return
       }
-
-      const bitmap = await createImageBitmap(file)
-      let width = bitmap.width
-      let height = bitmap.height
-      if (!width || !height) {
-        bitmap.close?.()
+      const dimensions = getImageDimensions(header)
+      if (!dimensions || dimensions.width * dimensions.height > MAX_PHOTO_PIXELS) {
         photoError = 'Photo could not be read.'
         return
       }
-      const scale = Math.min(1, 512 / Math.max(width, height))
-      width = Math.max(1, Math.round(width * scale))
-      height = Math.max(1, Math.round(height * scale))
+
+      const scale = Math.min(1, 512 / Math.max(dimensions.width, dimensions.height))
+      let width = Math.max(1, Math.round(dimensions.width * scale))
+      let height = Math.max(1, Math.round(dimensions.height * scale))
+      const bitmap = await createImageBitmap(file, { resizeWidth: width, resizeHeight: height })
 
       const canvas = document.createElement('canvas')
       canvas.width = width
@@ -229,11 +231,11 @@
       <span class="section-title">Phone</span>
       <button class="add" on:click={addTel}>+ Add</button>
     </div>
-    {#each draft.tel as t (t.id)}
+    {#each draft.tel as t, index (t.id)}
       <div class="multi-row">
-        <input class="type" type="text" placeholder="type" bind:value={t.type} />
-        <input class="value mono" type="text" placeholder="number" bind:value={t.value} />
-        <button class="remove" on:click={() => remove('tel', t.id)} aria-label="Remove phone number">×</button>
+        <input class="type" type="text" placeholder="type" aria-label={`Phone type ${index + 1}`} bind:value={t.type} />
+        <input class="value mono" type="text" placeholder="number" aria-label={`Phone number ${index + 1}`} bind:value={t.value} />
+        <button class="remove" on:click={() => remove('tel', t.id)} aria-label={`Remove phone number ${index + 1}`}>×</button>
       </div>
     {/each}
   </div>
@@ -243,11 +245,11 @@
       <span class="section-title">Email</span>
       <button class="add" on:click={addEmail}>+ Add</button>
     </div>
-    {#each draft.email as e (e.id)}
+    {#each draft.email as e, index (e.id)}
       <div class="multi-row">
-        <input class="type" type="text" placeholder="type" bind:value={e.type} />
-        <input class="value mono" type="text" placeholder="address" bind:value={e.value} />
-        <button class="remove" on:click={() => remove('email', e.id)} aria-label="Remove email">×</button>
+        <input class="type" type="text" placeholder="type" aria-label={`Email type ${index + 1}`} bind:value={e.type} />
+        <input class="value mono" type="text" placeholder="address" aria-label={`Email address ${index + 1}`} bind:value={e.value} />
+        <button class="remove" on:click={() => remove('email', e.id)} aria-label={`Remove email ${index + 1}`}>×</button>
       </div>
     {/each}
   </div>
@@ -257,20 +259,20 @@
       <span class="section-title">Address</span>
       <button class="add" on:click={addAdr}>+ Add</button>
     </div>
-    {#each draft.adr as a (a.id)}
+    {#each draft.adr as a, index (a.id)}
       <div class="adr-block">
         <div class="adr-row">
-          <input class="type" type="text" placeholder="type" bind:value={a.type} />
-          <button class="remove" on:click={() => remove('adr', a.id)} aria-label="Remove address">×</button>
+          <input class="type" type="text" placeholder="type" aria-label={`Address type ${index + 1}`} bind:value={a.type} />
+          <button class="remove" on:click={() => remove('adr', a.id)} aria-label={`Remove address ${index + 1}`}>×</button>
         </div>
         <div class="adr-grid">
-          <input type="text" placeholder="Street" bind:value={a.street} />
-          <input type="text" placeholder="City" bind:value={a.city} />
-          <input type="text" placeholder="Region" bind:value={a.region} />
-          <input type="text" placeholder="Postal code" bind:value={a.postalCode} />
-          <input type="text" placeholder="Country" bind:value={a.country} />
-          <input type="text" placeholder="PO box" bind:value={a.poBox} />
-          <input type="text" placeholder="Extended (e.g. suite)" bind:value={a.ext} />
+          <input type="text" placeholder="Street" aria-label={`Address ${index + 1} street`} bind:value={a.street} />
+          <input type="text" placeholder="City" aria-label={`Address ${index + 1} city`} bind:value={a.city} />
+          <input type="text" placeholder="Region" aria-label={`Address ${index + 1} region`} bind:value={a.region} />
+          <input type="text" placeholder="Postal code" aria-label={`Address ${index + 1} postal code`} bind:value={a.postalCode} />
+          <input type="text" placeholder="Country" aria-label={`Address ${index + 1} country`} bind:value={a.country} />
+          <input type="text" placeholder="PO box" aria-label={`Address ${index + 1} PO box`} bind:value={a.poBox} />
+          <input type="text" placeholder="Extended (e.g. suite)" aria-label={`Address ${index + 1} extended`} bind:value={a.ext} />
         </div>
       </div>
     {/each}
@@ -281,11 +283,11 @@
       <span class="section-title">URL</span>
       <button class="add" on:click={addUrl}>+ Add</button>
     </div>
-    {#each draft.url as u (u.id)}
+    {#each draft.url as u, index (u.id)}
       <div class="multi-row">
-        <input class="type" type="text" placeholder="type" bind:value={u.type} />
-        <input class="value mono" type="text" placeholder="https://…" bind:value={u.value} />
-        <button class="remove" on:click={() => remove('url', u.id)} aria-label="Remove URL">×</button>
+        <input class="type" type="text" placeholder="type" aria-label={`URL type ${index + 1}`} bind:value={u.type} />
+        <input class="value mono" type="text" placeholder="https://…" aria-label={`URL ${index + 1}`} bind:value={u.value} />
+        <button class="remove" on:click={() => remove('url', u.id)} aria-label={`Remove URL ${index + 1}`}>×</button>
       </div>
     {/each}
   </div>
@@ -348,11 +350,11 @@
       <span class="section-title">Custom fields</span>
       <button class="add" on:click={addCustom}>+ Add</button>
     </div>
-    {#each draft.custom as x (x.id)}
+    {#each draft.custom as x, index (x.id)}
       <div class="multi-row">
-        <input class="type mono" type="text" placeholder="X-FIELD-NAME" bind:value={x.key} />
-        <input class="value mono" type="text" placeholder="value" bind:value={x.value} />
-        <button class="remove" on:click={() => remove('custom', x.id)} aria-label="Remove custom field">×</button>
+        <input class="type mono" type="text" placeholder="X-FIELD-NAME" aria-label={`Custom field ${index + 1} name`} bind:value={x.key} />
+        <input class="value mono" type="text" placeholder="value" aria-label={`Custom field ${index + 1} value`} bind:value={x.value} />
+        <button class="remove" on:click={() => remove('custom', x.id)} aria-label={`Remove custom field ${index + 1}`}>×</button>
       </div>
     {/each}
   </div>

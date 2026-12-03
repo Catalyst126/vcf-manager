@@ -8,6 +8,24 @@ import { getPropertyName } from './vcard-parser.js'
 
 export const MAX_VISIBLE_ISSUES = 100
 const MAX_STORED_ISSUES = 2000
+/** Stop retaining per-card lines past this point; the check stays bounded. */
+export const MAX_CHECK_CARD_LINES = 10_000
+export const MAX_CHECK_FILE_CHARS = 20 * 1024 * 1024
+export const MAX_CHECK_LINES = 250_000
+
+/** Count line breaks without allocating a line array. */
+function countLineBreaks(text) {
+  let count = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code === 10) count++
+    else if (code === 13) {
+      count++
+      if (text.charCodeAt(i + 1) === 10) i++
+    }
+  }
+  return count
+}
 const KNOWN_VERSIONS = new Set(['2.1', '3.0', '4.0'])
 const VERSION_ORDER = ['2.1', '3.0', '4.0', 'unknown']
 
@@ -138,6 +156,27 @@ export function checkVcardText(rawText) {
       return result
     }
 
+    if (text.length > MAX_CHECK_FILE_CHARS) {
+      add(
+        'error',
+        'file-too-large',
+        1,
+        0,
+        `The file is too large to check (limit ${Math.round(MAX_CHECK_FILE_CHARS / (1024 * 1024))} MB).`
+      )
+      return result
+    }
+    if (countLineBreaks(text) > MAX_CHECK_LINES) {
+      add(
+        'error',
+        'file-too-many-lines',
+        1,
+        0,
+        `The file has too many lines to check (limit ${MAX_CHECK_LINES}).`
+      )
+      return result
+    }
+
     const lines = text.split(/\r\n|\r|\n/)
     const seenUids = new Map()
     let card = null
@@ -252,7 +291,14 @@ export function checkVcardText(rawText) {
           add('error', 'begin-without-end', card.beginLine, card.index, 'This BEGIN:VCARD has no matching END:VCARD.')
           finishCard(card)
         }
-        card = { index: ++cardIndex, beginLine: lineNumber, lines: [], version: '', versionLine: 0 }
+        card = {
+          index: ++cardIndex,
+          beginLine: lineNumber,
+          lines: [],
+          version: '',
+          versionLine: 0,
+          overflow: false,
+        }
         result.cards++
         continue
       }
@@ -268,6 +314,8 @@ export function checkVcardText(rawText) {
       }
 
       if (!card) continue
+      // Once a card is over the retention cap, stop doing per-line work.
+      if (card.overflow) continue
       if (line.startsWith(' ') || line.startsWith('\t')) continue
       if (line.trim() === '') continue
 
@@ -281,7 +329,18 @@ export function checkVcardText(rawText) {
         }
       }
 
-      card.lines.push({ text: line, line: lineNumber })
+      if (card.lines.length < MAX_CHECK_CARD_LINES) {
+        card.lines.push({ text: line, line: lineNumber })
+      } else if (!card.overflow) {
+        card.overflow = true
+        add(
+          'warning',
+          'card-too-many-properties',
+          lineNumber,
+          card.index,
+          `This card has more than ${MAX_CHECK_CARD_LINES} properties; later lines were not checked.`
+        )
+      }
     }
 
     if (card) {

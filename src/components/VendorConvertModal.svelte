@@ -5,6 +5,7 @@
     resolveVendorConvertScope,
     scanConversions,
   } from '../lib/vendor-convert.js'
+  import { modal } from './modal.js'
 
   export let fileContacts = []
   export let selectedContacts = []
@@ -35,15 +36,9 @@
       removeOriginals,
     })
   }
-
-  function onKeydown(e) {
-    if (e.key === 'Escape') onCancel()
-  }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
+<div class="backdrop" use:modal={onCancel} on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
   <div class="dialog" role="dialog" aria-label="Convert vendor fields" aria-modal="true" tabindex="-1">
     <p class="title">Convert vendor fields</p>
 

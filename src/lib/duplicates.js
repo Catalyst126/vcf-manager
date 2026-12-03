@@ -11,6 +11,7 @@
 // - merging never silently drops a list value.
 
 import {
+  bucketCandidates,
   buildContactIndex,
   emailsOf,
   getUid,
@@ -22,6 +23,7 @@ import {
   phonesOf,
 } from './contact-identity.js'
 import { getCategories, normalizeCategoryNames, setCategories } from './categories.js'
+import { newId } from './id.js'
 import { getPropertyName } from './vcard-parser.js'
 
 export const NOTE_KEEP_BOTH = 'both'
@@ -85,10 +87,6 @@ function addressIsFilled(adr) {
   return addressParts(adr).some(Boolean)
 }
 
-function addressContentKey(adr) {
-  return addressParts(adr).join('|').toLowerCase()
-}
-
 function addressIdentityKey(adr) {
   return `${normalizeText(adr?.type).toLowerCase()}|${addressParts(adr).join('|')}`
 }
@@ -122,14 +120,27 @@ export function countFilledFields(contact) {
   return count
 }
 
-/** The contact with the most filled fields. Ties keep the earlier contact. */
+function comparePrimaryCandidates(a, b, scoreA, scoreB) {
+  if (scoreA !== scoreB) return scoreB - scoreA
+  const aUid = getUid(a)
+  const bUid = getUid(b)
+  if (aUid && !bUid) return -1
+  if (bUid && !aUid) return 1
+  if (aUid !== bUid) return aUid < bUid ? -1 : 1
+  const aId = String(a?.id ?? '')
+  const bId = String(b?.id ?? '')
+  return aId < bId ? -1 : aId > bId ? 1 : 0
+}
+
+/** The contact with the most filled fields. Ties prefer a UID, then the
+ * lowest contact id, so file order never changes the default primary. */
 export function defaultPrimaryId(contacts) {
   let best = null
   let bestScore = -1
   for (const contact of asArray(contacts)) {
     if (!contact || typeof contact !== 'object') continue
     const score = countFilledFields(contact)
-    if (score > bestScore) {
+    if (!best || comparePrimaryCandidates(contact, best, score, bestScore) < 0) {
       best = contact
       bestScore = score
     }
@@ -154,24 +165,25 @@ function customIdentityKey(item) {
 }
 
 function telUnionKey(item) {
-  return normalizePhone(item?.value)
+  return telIdentityKey(item)
 }
 
 function emailUnionKey(item) {
-  return normalizeEmail(item?.value)
+  return emailIdentityKey(item)
 }
 
 function urlUnionKey(item) {
-  return normalizeText(item?.value)
+  return urlIdentityKey(item)
 }
 
 function adrUnionKey(item) {
-  return addressContentKey(item)
+  return addressIdentityKey(item)
 }
 
 function customUnionKey(item) {
   const key = normalizeText(item?.key).toUpperCase()
-  return key ? `${key}|${normalizeText(item?.value)}` : ''
+  if (!key) return ''
+  return `${normalizeText(item?.group).toLowerCase()}|${key}|${normalizeText(item?.value)}`
 }
 
 function sortedListKeys(items, keyFn) {
@@ -202,15 +214,6 @@ function sameNameParts(a, b) {
   return NAME_PARTS.every((part) => sameText(left[part], right[part]))
 }
 
-function customKeysInOrder(contact) {
-  const keys = []
-  for (const item of asArray(safeContact(contact).custom)) {
-    if (!item || typeof item !== 'object') continue
-    keys.push(customIdentityKey(item))
-  }
-  return keys
-}
-
 /** True when every modeled field is equal. Phones, emails, URLs and addresses
  * are compared as sets, so reordering them is not a difference. The internal
  * id, the edited flag and the original raw snapshot are ignored. */
@@ -229,7 +232,7 @@ export function isIdentical(a, b) {
   if (!sameStringArrays(sortedListKeys(a.url, urlIdentityKey), sortedListKeys(b.url, urlIdentityKey))) return false
   if (!sameStringArrays(sortedListKeys(a.adr, addressIdentityKey), sortedListKeys(b.adr, addressIdentityKey))) return false
 
-  if (!sameStringArrays(customKeysInOrder(a), customKeysInOrder(b))) return false
+  if (!sameStringArrays(sortedListKeys(a.custom, customIdentityKey), sortedListKeys(b.custom, customIdentityKey))) return false
 
   const leftLines = unknownLinesOf(a)
   const rightLines = unknownLinesOf(b)
@@ -244,22 +247,22 @@ function candidateContacts(contact, index) {
 
   const uid = getUid(contact)
   if (uid) {
-    for (const candidate of index.byUid.get(uid.toLowerCase()) ?? []) candidates.add(candidate)
+    for (const candidate of bucketCandidates(index.byUid, uid)) candidates.add(candidate)
   }
 
   for (const email of emailsOf(contact)) {
-    for (const candidate of index.byEmail.get(email) ?? []) candidates.add(candidate)
+    for (const candidate of bucketCandidates(index.byEmail, email)) candidates.add(candidate)
   }
 
   for (const phone of phonesOf(contact)) {
-    for (const candidate of index.byPhone.get(phone) ?? []) candidates.add(candidate)
+    for (const candidate of bucketCandidates(index.byPhone, phone)) candidates.add(candidate)
     if (phone.length >= 10) {
-      for (const candidate of index.byPhoneTail.get(phone.slice(-10)) ?? []) candidates.add(candidate)
+      for (const candidate of bucketCandidates(index.byPhoneTail, phone.slice(-10))) candidates.add(candidate)
     }
   }
 
   for (const name of nameVariants(contact)) {
-    for (const candidate of index.byName.get(name) ?? []) candidates.add(candidate)
+    for (const candidate of bucketCandidates(index.byName, name)) candidates.add(candidate)
   }
 
   return candidates
@@ -310,15 +313,20 @@ function createUnionFind(items) {
  */
 export function findDuplicateGroups(contacts, options = {}) {
   const matchNameOnly = Boolean(options?.matchNameOnly)
-  const input = asArray(contacts).filter(
-    (contact) =>
-      contact &&
-      typeof contact === 'object' &&
-      typeof contact.id === 'string' &&
-      contact.id &&
-      !isBlankContact(contact)
-  )
-  if (input.length < 2) return []
+  const seenIds = new Set()
+  const duplicateIds = new Set()
+  const input = []
+  for (const contact of asArray(contacts)) {
+    if (!contact || typeof contact !== 'object') continue
+    if (typeof contact.id !== 'string' || !contact.id || isBlankContact(contact)) continue
+    if (seenIds.has(contact.id)) {
+      duplicateIds.add(contact.id)
+      continue
+    }
+    seenIds.add(contact.id)
+    input.push(contact)
+  }
+  if (input.length < 2) return Object.assign([], { duplicateIds: [...duplicateIds] })
 
   const index = buildContactIndex(input)
   const unionFind = createUnionFind(input)
@@ -353,7 +361,7 @@ export function findDuplicateGroups(contacts, options = {}) {
     }
   }
 
-  if (edges.length === 0) return []
+  if (edges.length === 0) return Object.assign([], { duplicateIds: [...duplicateIds] })
 
   const contactsByRoot = new Map()
   for (const contact of input) {
@@ -380,7 +388,7 @@ export function findDuplicateGroups(contacts, options = {}) {
     }
 
     groups.push({
-      id: groupContacts[0].id,
+      id: groupContacts.map((contact) => contact.id).sort().join('|'),
       contactIds: groupContacts.map((contact) => contact.id),
       contacts: groupContacts,
       pairs: groupEdges.map((edge) => ({
@@ -398,6 +406,7 @@ export function findDuplicateGroups(contacts, options = {}) {
   }
 
   groups.sort((a, b) => index.order.get(a.contacts[0]) - index.order.get(b.contacts[0]))
+  groups.duplicateIds = [...duplicateIds]
   return groups
 }
 
@@ -482,6 +491,7 @@ export function findMergeConflicts(groupContacts, primaryId) {
       })),
       defaultContactId,
       allowKeepBoth: field === 'note',
+      requiresChoice: field === 'photo' || field === 'bday',
     })
   }
 
@@ -536,6 +546,7 @@ function cloneFieldValue(field, value) {
 
 function unionList(contacts, field, keyFn) {
   const seen = new Set()
+  const usedIds = new Set()
   const out = []
   for (const contact of contacts) {
     for (const item of asArray(safeContact(contact)[field])) {
@@ -544,7 +555,12 @@ function unionList(contacts, field, keyFn) {
       if (!key) continue
       if (seen.has(key)) continue
       seen.add(key)
-      out.push({ ...item })
+      const copy = { ...item }
+      if (copy.id) {
+        if (usedIds.has(copy.id)) copy.id = newId(field)
+        usedIds.add(copy.id)
+      }
+      out.push(copy)
     }
   }
   return out
@@ -553,6 +569,7 @@ function unionList(contacts, field, keyFn) {
 function mergeUnknownLines(contacts, primary, choices) {
   const birthdayLines = cloneFieldValue('bday', chooseFieldValue(contacts, primary, 'bday', choices))
   const photoLines = cloneFieldValue('photo', chooseFieldValue(contacts, primary, 'photo', choices))
+  const primaryHasUid = unknownLinesOf(primary).some((line) => getPropertyName(line) === 'UID')
 
   const out = []
   const seen = new Set()
@@ -563,7 +580,7 @@ function mergeUnknownLines(contacts, primary, choices) {
     const property = getPropertyName(line)
     if (property === 'VERSION' || property === 'BEGIN' || property === 'END') return
     if (property === 'CATEGORIES' || property === 'BDAY' || property === 'PHOTO') return
-    if (!fromPrimary && property === 'UID') return
+    if (!fromPrimary && property === 'UID' && primaryHasUid) return
     if ((property === 'UID' || property === 'PRODID' || property === 'REV') && propertiesPresent.has(property)) return
     if (seen.has(line)) return
     seen.add(line)
@@ -603,6 +620,13 @@ export function buildMerge(groupContacts, primaryId, choices = {}) {
   const primary = contacts.find((contact) => contact.id === primaryId) ?? contacts[0]
   if (!primary) return null
 
+  const conflicts = findMergeConflicts(contacts, primary.id)
+  for (const conflict of conflicts) {
+    if (!conflict.requiresChoice) continue
+    const choice = readChoice(choices, conflict.field)
+    if (!conflict.options.some((option) => option.contactId === choice)) return null
+  }
+
   const merged = {
     ...primary,
     id: primary.id,
@@ -623,8 +647,19 @@ export function buildMerge(groupContacts, primaryId, choices = {}) {
     edited: true,
   }
 
-  const categories = normalizeCategoryNames(contacts.flatMap((contact) => getCategories(contact)))
-  return setCategories(merged, categories)
+  const dropped = []
+  for (const conflict of conflicts) {
+    if (conflict.field === 'note' && readChoice(choices, 'note') === NOTE_KEEP_BOTH) continue
+    const chosenValue = chooseFieldValue(contacts, primary, conflict.field, choices)
+    for (const option of conflict.options) {
+      if (!fieldValuesEqual(conflict.field, option.value, chosenValue)) {
+        dropped.push({ field: conflict.field, label: conflict.label, contactId: option.contactId, value: option.value })
+      }
+    }
+  }
+  const result = setCategories(merged, normalizeCategoryNames(contacts.flatMap((contact) => getCategories(contact))))
+  Object.defineProperty(result, 'mergeDropped', { value: dropped, enumerable: false })
+  return result
 }
 
 /** Which identical groups the bulk button may act on, and how many contacts

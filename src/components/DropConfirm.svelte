@@ -1,15 +1,14 @@
 <script>
   import { pendingDrop, resolveDrop } from '../lib/file-state.js'
+  import { modal } from './modal.js'
 
-  function onKeydown(e) {
-    if (e.key === 'Escape') resolveDrop(null)
+  function cancelDrop() {
+    resolveDrop(null)
   }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
 {#if $pendingDrop}
-  <div class="backdrop" on:click={(e) => e.target === e.currentTarget && resolveDrop(null)} role="presentation">
+  <div class="backdrop" use:modal={cancelDrop} on:click={(e) => e.target === e.currentTarget && cancelDrop()} role="presentation">
     <div class="dialog" role="dialog" aria-label="Confirm drop" aria-modal="true" tabindex="-1">
       <p class="msg">
         <strong>{$pendingDrop.contactLabel}</strong> from <em>{$pendingDrop.sourceFileName}</em> into

@@ -104,9 +104,17 @@ function listKeys(contact, field) {
   return []
 }
 
-const { parseVCardFile, getPropertyName, parsePropertyLine, stripPropertyGroup, parsePropertyParameters, removePropertyParameter, setPropertyValue } = await import(
-  '../src/lib/vcard-parser.js'
-)
+const {
+  parseVCardFile,
+  getPropertyName,
+  parsePropertyLine,
+  stripPropertyGroup,
+  parsePropertyParameters,
+  removePropertyParameter,
+  setPropertyValue,
+  MAX_VCARD_FILE_CHARS,
+  MAX_PROPERTIES_PER_CARD,
+} = await import('../src/lib/vcard-parser.js')
 const { serializeVCardFile, formatAnniversaryLine } = await import('../src/lib/vcard-writer.js')
 const {
   checkVcardText,
@@ -114,6 +122,8 @@ const {
   summarizeCheck,
   checkBannerText,
   MAX_VISIBLE_ISSUES,
+  MAX_CHECK_FILE_CHARS,
+  MAX_CHECK_CARD_LINES,
 } = await import('../src/lib/vcard-check.js')
 const {
   checkExportedContacts,
@@ -151,6 +161,7 @@ const {
   cancelClose,
   confirmClose,
   shouldWarnBeforeUnload,
+  confirmExported,
   layoutMode,
   activeFileId,
   undo,
@@ -182,8 +193,11 @@ const {
   isUploadImageType,
   isValidBirthdayValue,
   birthdayValueFromInput,
+  getImageDimensions,
   MAX_DISPLAY_PHOTO_BYTES,
   MAX_UPLOAD_PHOTO_BYTES,
+  MAX_PHOTO_BYTES,
+  MAX_PHOTO_PIXELS,
 } = await import('../src/lib/media-fields.js')
 const {
   findDuplicateGroups,
@@ -417,7 +431,12 @@ console.log('\n== compare: contact matching ==')
 
   const uidA = contact('UID A', 'UID:AbC-123\n')
   const uidB = contact('UID B', 'UID:abc-123\n')
-  check('same UID matches case-insensitively', matchContacts(uidA, uidB)?.reason === 'uid')
+  check('UIDs are compared exactly (vCard UID paths are case-sensitive)', matchContacts(uidA, uidB) === null)
+
+  const groupedUidA = contact('Grouped UID', 'item1.UID:grouped-id\nEMAIL:grouped@example.com\n')
+  const groupedUidB = contact('Grouped UID', 'item2.UID:other-grouped-id\nEMAIL:grouped@example.com\n')
+  check('a grouped UID is visible to getUid', getUid(groupedUidA) === 'grouped-id')
+  check('different grouped UIDs never match', matchContacts(groupedUidA, groupedUidB) === null)
 
   const diffUidA = contact('Same Email', 'UID:one\nEMAIL:same@example.com\n')
   const diffUidB = contact('Same Email', 'UID:two\nEMAIL:same@example.com\n')
@@ -442,6 +461,24 @@ console.log('\n== compare: contact matching ==')
   const weakB = contact('Weak Name')
   const weak = matchContacts(weakA, weakB)
   check('same name with no identifiers is a weak match', weak?.reason === 'name' && weak?.strength === 'weak')
+
+  const oneSidedA = contact('One Sided', 'EMAIL:one@example.com\n')
+  const oneSidedB = contact('One Sided')
+  check('a name-only match needs both sides to have no identifiers', matchContacts(oneSidedA, oneSidedB) === null)
+
+  const nConflictA = contact('Same Fn', '')
+  nConflictA.n = { family: 'Alpha', given: 'One', additional: '', prefix: '', suffix: '' }
+  const nConflictB = contact('Same Fn', '')
+  nConflictB.n = { family: 'Beta', given: 'Two', additional: '', prefix: '', suffix: '' }
+  check('a weak name match compares N parts as well as FN', matchContacts(nConflictA, nConflictB) === null)
+
+  const shortPhoneA = contact('Short Phone', 'TEL:100\n')
+  const shortPhoneB = contact('Short Phone', 'TEL:100\n')
+  check('a short extension is not a strong phone match', matchContacts(shortPhoneA, shortPhoneB) === null)
+
+  const intlA = contact('Intl Phone', 'TEL:+1 415 555 0199\n')
+  const intlB = contact('Intl Phone', 'TEL:+44 415 555 0199\n')
+  check('different country codes with the same last ten digits do not match', matchContacts(intlA, intlB) === null)
 }
 
 console.log('\n== compare: clean up Alpha vs Beta vs Gamma ==')
@@ -463,7 +500,7 @@ console.log('\n== compare: clean up Alpha vs Beta vs Gamma ==')
   )
   const gamma = new FakeFile(
     'compare-gamma.vcf',
-    [vcard('Gina Gamma', 'UID:GINA-1\n'), vcard('Gil Gamma', 'EMAIL:gil@example.com\n')].join('')
+    [vcard('Gina Gamma', 'UID:gina-1\n'), vcard('Gil Gamma', 'EMAIL:gil@example.com\n')].join('')
   )
   await loadFiles([alpha, beta, gamma])
 
@@ -943,6 +980,10 @@ console.log('\n== duplicates: identity and default primary ==')
     adr: [...base.adr].reverse(),
   })
   check('isIdentical ignores reordered phones/emails/URLs/addresses', isIdentical(base, reordered) === true)
+  check('isIdentical ignores reordered custom fields', isIdentical(
+    make({ custom: [{ id: 'x1', key: 'X-A', value: 'one' }, { id: 'x2', key: 'X-B', value: 'two' }] }),
+    make({ custom: [{ id: 'x3', key: 'X-B', value: 'two' }, { id: 'x4', key: 'X-A', value: 'one' }] })
+  ) === true)
   check('isIdentical ignores id, edited and raw', isIdentical(base, { ...reordered, id: 'other', edited: true, raw: 'x' }) === true)
   check(
     'isIdentical detects a changed phone',
@@ -965,8 +1006,8 @@ console.log('\n== duplicates: identity and default primary ==')
   check('countFilledFields counts more data as more filled', countFilledFields(rich) > countFilledFields(sparse))
   check('defaultPrimaryId picks the most filled contact', defaultPrimaryId([sparse, rich]) === 'rich')
   check(
-    'defaultPrimaryId breaks ties by file order',
-    defaultPrimaryId([sparse, plainContact({ id: 'sparse-2', fn: 'Sparse' })]) === 'sparse'
+    'defaultPrimaryId breaks ties by the lowest contact id',
+    defaultPrimaryId([plainContact({ id: 'sparse-2', fn: 'Sparse' }), sparse]) === 'sparse'
   )
 }
 
@@ -1033,7 +1074,25 @@ console.log('\n== duplicates: merge rules ==')
   const noUidPrimary = parseVCardFile(vcard('No UID', 'EMAIL:u@example.com\n')).contacts[0]
   const withUidOther = parseVCardFile(vcard('With UID', 'UID:other-uid\nEMAIL:u@example.com\n')).contacts[0]
   const noUidMerged = buildMerge([noUidPrimary, withUidOther], noUidPrimary.id, {})
-  check('a primary without a UID does not inherit another UID', getUid(noUidMerged) === '')
+  check('a primary without a UID adopts the first other UID', getUid(noUidMerged) === 'other-uid')
+  check(
+    'adopting another UID still keeps exactly one UID line',
+    noUidMerged.unknownLines.filter((line) => getPropertyName(line) === 'UID').length === 1
+  )
+
+  const groupedUidPlain = plainContact({
+    id: 'grouped-uid-plain',
+    fn: 'Grouped UID Merge',
+    email: [{ id: 'eg1', type: 'WORK', value: 'grouped-merge@example.com' }],
+  })
+  const groupedUidOther = plainContact({
+    id: 'grouped-uid-other',
+    fn: 'Grouped UID Merge',
+    email: [{ id: 'eg2', type: 'WORK', value: 'grouped-merge@example.com' }],
+    unknownLines: ['item1.UID:grouped-sync-id', 'item1.X-ABLabel:sync'],
+  })
+  const groupedUidMerged = buildMerge([groupedUidPlain, groupedUidOther], groupedUidPlain.id, {})
+  check('a merge adopts a grouped UID when the primary has none', getUid(groupedUidMerged) === 'grouped-sync-id')
 
   const prodA = plainContact({ id: 'prod-a', fn: 'Prod', unknownLines: ['PRODID:-//A//EN', 'REV:2024-01-01'] })
   const prodB = plainContact({ id: 'prod-b', fn: 'Prod', unknownLines: ['PRODID:-//B//EN', 'REV:2024-02-02'] })
@@ -1136,6 +1195,12 @@ console.log('\n== duplicates: bad input and speed ==')
   check('findDuplicateGroups handles missing input', findDuplicateGroups().length === 0)
   check('findDuplicateGroups handles empty input', findDuplicateGroups([]).length === 0)
   check('findDuplicateGroups ignores malformed contacts', findDuplicateGroups([null, undefined, {}, { id: 'x' }]).length === 0)
+  const duplicateIds = findDuplicateGroups([
+    plainContact({ id: 'same', fn: 'Same Id', email: [{ id: 'e', type: 'WORK', value: 'same-id@example.com' }] }),
+    plainContact({ id: 'same', fn: 'Same Id', email: [{ id: 'e', type: 'WORK', value: 'same-id@example.com' }] }),
+  ])
+  check('DUP-8: duplicate contact ids do not build a bogus group', duplicateIds.length === 0)
+  check('DUP-8: duplicate contact ids are surfaced', duplicateIds.duplicateIds?.join(','), 'same')
   check(
     'findDuplicateGroups accepts a null options object',
     findDuplicateGroups(
@@ -1350,25 +1415,26 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
   check('the random runs reported real, matching pairs', pairChecks > 0, true)
 
   // --- property 2: a merge keeps every list value, X- field, group and media ---
+  const typeKey = (item) => normalizeText(item?.type).toLowerCase()
   const unionKeys = (contact, field) => {
     const items = Array.isArray(contact?.[field]) ? contact[field] : []
-    if (field === 'tel') return items.map((item) => normalizePhone(item?.value)).filter(Boolean)
-    if (field === 'email') return items.map((item) => normalizeEmail(item?.value)).filter(Boolean)
-    if (field === 'url') return items.map((item) => normalizeText(item?.value)).filter(Boolean)
+    if (field === 'tel') return items.map((item) => `${typeKey(item)}|${normalizePhone(item?.value)}`).filter(Boolean)
+    if (field === 'email') return items.map((item) => `${typeKey(item)}|${normalizeEmail(item?.value)}`).filter(Boolean)
+    if (field === 'url') return items.map((item) => `${typeKey(item)}|${normalizeText(item?.value)}`).filter(Boolean)
     if (field === 'adr') {
       return items
-        .map((adr) =>
-          [adr?.poBox, adr?.ext, adr?.street, adr?.city, adr?.region, adr?.postalCode, adr?.country]
-            .map((value) => normalizeText(value))
-            .join('|')
-            .toLowerCase()
+        .map(
+          (adr) =>
+            `${typeKey(adr)}|${[adr?.poBox, adr?.ext, adr?.street, adr?.city, adr?.region, adr?.postalCode, adr?.country]
+              .map((value) => normalizeText(value))
+              .join('|')}`
         )
         .filter((key) => key.replace(/\|/g, ''))
     }
     return items
       .map((item) => {
         const key = normalizeText(item?.key).toUpperCase()
-        return key ? `${key}|${normalizeText(item?.value)}` : ''
+        return key ? `${normalizeText(item?.group).toLowerCase()}|${key}|${normalizeText(item?.value)}` : ''
       })
       .filter(Boolean)
   }
@@ -1404,8 +1470,12 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
       mergeGroupsChecked++
       const label = `${seed}/${group.contactIds.join('+')}`
       const before = JSON.stringify(group.contacts)
-      const merged = buildMerge(group.contacts, group.primaryId, {})
       const primary = group.contacts.find((contact) => contact.id === group.primaryId)
+      const choices = {}
+      for (const conflict of findMergeConflicts(group.contacts, group.primaryId)) {
+        choices[conflict.field] = conflict.options[0].contactId
+      }
+      const merged = buildMerge(group.contacts, group.primaryId, choices)
       if (JSON.stringify(group.contacts) !== before) mergeFailures.push(`${label}: merge mutated its input`)
       if (merged.id !== primary.id) mergeFailures.push(`${label}: id`)
       if (merged.edited !== true) mergeFailures.push(`${label}: edited`)
@@ -1473,9 +1543,9 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     email: [{ id: 'e2', type: 'HOME', value: 'family@example.com' }],
   })
   check(
-    'KNOWN DUP-1: a shared family email is a strong match for different names',
+    'DUP-1: a shared family email with different names is only a weak match',
     matchContacts(sharedEmailA, sharedEmailB)?.strength,
-    'strong'
+    'weak'
   )
 
   const uidPlain = plainContact({ id: 'uid-plain', fn: 'Uid Person', email: [{ id: 'e3', type: 'WORK', value: 'uid@example.com' }] })
@@ -1486,9 +1556,9 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     unknownLines: ['UID:sync-123'],
   })
   check(
-    'KNOWN DUP-4: a merge drops the only UID when the primary has none',
+    'DUP-4: a merge keeps the only UID when the primary has none',
     getUid(buildMerge([uidPlain, uidTagged], uidPlain.id, {})),
-    ''
+    'sync-123'
   )
 
   const typeA = plainContact({
@@ -1506,12 +1576,12 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     custom: [{ id: 'xb', key: 'X-ABDATE', group: 'item2', value: '2024-01-02' }],
   })
   const typeMerged = buildMerge([typeA, typeB], typeA.id, {})
-  check('KNOWN DUP-5: the same phone with two types keeps one entry', typeMerged.tel.length, 1)
-  check('KNOWN DUP-5: the same address with two types keeps one entry', typeMerged.adr.length, 1)
+  check('DUP-5/COR-4: the same phone with two types keeps both entries', typeMerged.tel.length, 2)
+  check('DUP-5/COR-4: the same address with two types keeps both entries', typeMerged.adr.length, 2)
   check(
-    'KNOWN DUP-5: the same X- value in two groups keeps one entry',
+    'DUP-5: the same X- value in two groups keeps both entries',
     typeMerged.custom.filter((item) => item.key === 'X-ABDATE').length,
-    1
+    2
   )
 
   const photoA = plainContact({
@@ -1526,16 +1596,23 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     email: [{ id: 'e6', type: 'WORK', value: 'media@example.com' }],
     unknownLines: ['PHOTO;ENCODING=b;TYPE=JPEG:BBBB', 'BDAY:1991-02-02'],
   })
-  const photoMerged = buildMerge([photoA, photoB], photoA.id, {})
   check(
-    'KNOWN DUP-6: two photos merge to one with default choices',
-    photoMerged.unknownLines.filter((line) => getPropertyName(line) === 'PHOTO').length,
-    1
+    'DUP-6: a photo conflict without an explicit choice refuses the merge',
+    buildMerge([photoA, photoB], photoA.id, {}),
+    null
+  )
+  const photoMerged = buildMerge([photoA, photoB], photoA.id, { photo: photoB.id, bday: photoB.id })
+  check(
+    'DUP-6: an explicit photo choice keeps exactly one chosen photo',
+    photoMerged.unknownLines.filter((line) => getPropertyName(line) === 'PHOTO').length === 1 &&
+      photoMerged.unknownLines.includes('PHOTO;ENCODING=b;TYPE=JPEG:BBBB'),
+    true
   )
   check(
-    'KNOWN DUP-6: two birthdays merge to one with default choices',
-    photoMerged.unknownLines.filter((line) => getPropertyName(line) === 'BDAY').length,
-    1
+    'DUP-6: an explicit birthday choice keeps exactly one chosen birthday',
+    photoMerged.unknownLines.filter((line) => getPropertyName(line) === 'BDAY').length === 1 &&
+      photoMerged.unknownLines.includes('BDAY:1991-02-02'),
+    true
   )
 
   const tieCard = (org, id) =>
@@ -1550,11 +1627,11 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
   const forward = findDuplicateGroups(tieCards)[0]
   const backward = findDuplicateGroups([...tieCards].reverse())[0]
   check(
-    'KNOWN DUP-7: a tied primary follows file order, so the merge is order-dependent',
+    'DUP-7: a tied primary is deterministic, so the merge is order-independent',
     `${buildMerge(forward.contacts, forward.primaryId, {}).org}|${buildMerge(backward.contacts, backward.primaryId, {}).org}`,
-    'Org A|Org C'
+    'Org A|Org A'
   )
-  check('KNOWN DUP-7: the group id follows file order', forward.id === backward.id, false)
+  check('DUP-7: the group id is deterministic', forward.id === backward.id, true)
 
   // --- categories: escaped separators, case folding and empty names ---
   const categoryNames = ['Family, Friends', 'A\\B', 'Semi;colon', 'Case', 'case', '', '  ', ',', ' lead']
@@ -1691,8 +1768,10 @@ console.log('\n== unsaved changes: revision tokens and the close dialog ==')
   check('the post-export token differs from the saved token', reEdited.revision !== reEdited.savedRevision, true)
 
   exportOpenFile(reEdited)
-  check('exporting one file leaves another dirty file alone', [...get(dirtyFiles)].join(','), cleaned.id)
-  check('an exported file is not listed in dirtyFiles', get(dirtyFiles).has(opened.id), false)
+  check('exporting one file leaves another dirty file alone', get(dirtyFiles).has(cleaned.id), true)
+  check('ST-1: an exported but unverified file still warns on unload', get(dirtyFiles).has(opened.id), true)
+  confirmExported(opened.id)
+  check('ST-1: confirming the export clears the unload warning', get(dirtyFiles).has(opened.id), false)
 
   // ---- every mutating operation dirties its file ----
   const copySource = await openClean('copy-source.vcf', vcard('Copy Source'))
@@ -1745,7 +1824,7 @@ console.log('\n== unsaved changes: revision tokens and the close dialog ==')
   removeDuplicateCopies(dupFile.id, dupOne.id, [dupTwo.id])
   check('removeDuplicateCopies makes the file dirty', isDirty(find(dupFile.id)), true)
 
-  const bulkFile = await openClean('bulk.vcf', vcard('Bulk One') + vcard('Bulk Two'))
+  const bulkFile = await openClean('bulk.vcf', vcard('Bulk One') + vcard('Bulk One'))
   const [bulkOne, bulkTwo] = bulkFile.contacts
   mergeDuplicateGroups(bulkFile.id, [
     { primaryId: bulkOne.id, mergedContact: { ...bulkOne, fn: 'Bulk Merged' }, removedIds: [bulkTwo.id] },
@@ -1784,6 +1863,50 @@ console.log('\n== unsaved changes: revision tokens and the close dialog ==')
   exportOpenFile(find(exportClose.id))
   confirmClose()
   check('exporting from the dialog then closing removes the file', get(files).some((f) => f.id === exportClose.id), false)
+
+  // ---- state integrity: undo restore, selections and pending dialogs ----
+  const st2File = await openClean('st2-close-undo.vcf', vcard('St Two'))
+  closeFile(st2File.id)
+  undo()
+  const st2Restored = find(st2File.id)
+  check('ST-2/QUAL-3: undo of a clean close restores it clean', st2Restored && isDirty(st2Restored), false)
+  check('ST-2: the restored snapshot keeps its saved revision', st2Restored?.savedRevision, st2Restored?.revision)
+
+  const st4File = await openClean('st4-clone.vcf', vcard('St Four', 'TEL:5550100\n'))
+  const st4Contact = st4File.contacts[0]
+  const st4Updated = { ...st4Contact, tel: [{ ...st4Contact.tel[0] }], org: 'changed' }
+  updateContact(st4File.id, st4Contact.id, st4Updated)
+  st4Updated.tel[0].value = 'MUTATED'
+  check(
+    'ST-4: the stored contact is cloned, so later caller mutations do not leak in',
+    find(st4File.id).contacts[0].tel[0].value,
+    st4Contact.tel[0].value
+  )
+
+  const st7File = await openClean('st7-same.vcf', vcard('St Seven'))
+  check('ST-7: same-file copy is distinguishable', batchCopyToFile(st7File.id, [st7File.contacts[0].id], st7File.id).sameFile, true)
+  check('ST-7: same-file move is distinguishable', batchMoveToFile(st7File.id, [st7File.contacts[0].id], st7File.id).sameFile, true)
+
+  const cor5Source = await openClean('cor5-source.vcf', vcard('Cor Five'))
+  const cor5Target = await openClean('cor5-target.vcf', vcard('Cor Five Target'))
+  toggleSelect(cor5Source.id, cor5Source.contacts[0].id)
+  batchMoveToFile(cor5Source.id, [cor5Source.contacts[0].id], cor5Target.id)
+  check('COR-5: a single moved contact is removed from the source selection', get(selection).get(cor5Source.id)?.has(cor5Source.contacts[0].id), false)
+
+  const cor9Source = await openClean('cor9-source.vcf', vcard('Cor Nine'))
+  const cor9Target = await openClean('cor9-target.vcf', vcard('Cor Nine Target'))
+  toggleSelect(cor9Source.id, cor9Source.contacts[0].id)
+  requestDrop(cor9Source.id, [cor9Source.contacts[0].id], cor9Target.id)
+  resolveDrop(null)
+  check('COR-9: cancelling a drop keeps the source selection', get(selection).get(cor9Source.id)?.has(cor9Source.contacts[0].id), true)
+
+  const st6File = await openClean('st6-pending.vcf', vcard('St Six'))
+  batchSetField(st6File.id, [st6File.contacts[0].id], 'org', 'pending')
+  requestCloseFile(st6File.id)
+  pendingDrop.set({ sourceFileId: 'x', contactIds: [], targetFileId: 'y' })
+  undo()
+  check('ST-6: undo clears a stale pending close dialog', get(pendingClose), null)
+  check('ST-6: undo clears a stale pending drop dialog', get(pendingDrop), null)
 
   // ---- beforeunload decision ----
   check('beforeunload stays quiet when nothing is dirty', shouldWarnBeforeUnload(new Set()), false)
@@ -2398,10 +2521,10 @@ console.log('\n== history: undo and redo for every mutating operation ==')
       setup: async () => {
         const file = await setupHistoryFile(
           'history-duplicate-bulk.vcf',
-          vcard('Bulk A One', 'EMAIL:bulk-a@example.com\n') +
-            vcard('Bulk A Two', 'EMAIL:bulk-a@example.com\n') +
-            vcard('Bulk B One', 'EMAIL:bulk-b@example.com\n') +
-            vcard('Bulk B Two', 'EMAIL:bulk-b@example.com\n')
+          vcard('Bulk A', 'EMAIL:bulk-a@example.com\n') +
+            vcard('Bulk A', 'EMAIL:bulk-a@example.com\n') +
+            vcard('Bulk B', 'EMAIL:bulk-b@example.com\n') +
+            vcard('Bulk B', 'EMAIL:bulk-b@example.com\n')
         )
         const groups = findDuplicateGroups(file.contacts)
         const merges = groups.map((group) => ({
@@ -2437,6 +2560,7 @@ console.log('\n== history: undo and redo for every mutating operation ==')
     'shouldWarnBeforeUnload',
     'setActiveFile',
     'markExported',
+    'confirmExported',
     'requestCloseFile',
     'cancelClose',
     'confirmClose',
@@ -2739,8 +2863,8 @@ console.log('\n== media: birthday forms ==')
   check('--02-29 is a valid no-year value', isValidBirthdayValue('--02-29'), true)
   check('an empty birthday value is not valid', isValidBirthdayValue(''), false)
   check('a 1 MB birthday value is rejected quickly', isValidBirthdayValue('1'.repeat(1000000)), false)
-  check('a date input becomes --MM-DD when no year is ticked', birthdayValueFromInput('1990-02-29', true), '--02-29')
-  check('a date input stays YYYY-MM-DD when a year is kept', birthdayValueFromInput('1990-02-29', false), '1990-02-29')
+  check('a date input becomes --MM-DD when no year is ticked', birthdayValueFromInput('1992-02-29', true), '--02-29')
+  check('a date input stays YYYY-MM-DD when a year is kept', birthdayValueFromInput('1992-02-29', false), '1992-02-29')
   check('an empty date input stays empty', birthdayValueFromInput('', true), '')
   check('an invalid date input stays empty', birthdayValueFromInput('not-a-date', false), '')
 }
@@ -3006,7 +3130,7 @@ console.log('\n== vendor fields: recognition and scanning ==')
     'Apple'
   )
   check('detectVendor recognizes Android X-ANDROID-', detectVendor('X-ANDROID-CUSTOM'), 'Android')
-  check('detectVendor recognizes Android X-PHONETIC-', detectVendor('x-phonetic-first-name'), 'Android')
+  check('detectVendor recognizes Apple X-PHONETIC-', detectVendor('x-phonetic-first-name'), 'Apple')
   check('detectVendor recognizes Microsoft X-MS-', detectVendor('X-MS-IMADDRESS'), 'Microsoft')
   check('detectVendor recognizes Evolution', detectVendor('X-EVOLUTION-ANNIVERSARY'), 'Evolution')
   check('detectVendor recognizes KDE', detectVendor('X-KADDRESSBOOK-BIRTHDAY'), 'KDE')
@@ -3638,6 +3762,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
   // ---- anniversary ----
   const anniversaryContact = plainContact({
     id: 'c-ann',
+    sourceVersion: '4.0',
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
       { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
@@ -3691,6 +3816,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
 
   const sameAnniversary = plainContact({
     id: 'c-same-ann',
+    sourceVersion: '4.0',
     unknownLines: ['ANNIVERSARY:2019-06-01'],
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
@@ -3707,6 +3833,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
 
   const differentAnniversary = plainContact({
     id: 'c-diff-ann',
+    sourceVersion: '4.0',
     unknownLines: ['ANNIVERSARY:2001-02-03'],
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2005-05-06' },
@@ -3725,6 +3852,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
 
   const emptyAnniversary = plainContact({
     id: 'c-empty-ann',
+    sourceVersion: '4.0',
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '  ' },
       { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
@@ -3742,6 +3870,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
 
   const twoAnniversaries = plainContact({
     id: 'c-two-ann',
+    sourceVersion: '4.0',
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
       { id: 'l1', key: 'X-ABLabel', group: 'item1', value: '_$!<Anniversary>!$_' },
@@ -3750,17 +3879,18 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
     ],
   })
   const twoAnnResult = convertVendorFields([twoAnniversaries], ['anniversary'], {})
-  check('only one Anniversary X-ABDATE is converted', twoAnnResult.counts.anniversary, 1)
+  check('two Anniversary X-ABDATE values are not converted', twoAnnResult.counts.anniversary, 0)
   check(
-    'the second different Anniversary is reported as target already set',
+    'two Anniversary dates are reported as ambiguous',
     scanConversions([twoAnniversaries], ['anniversary']).skipped.find(
-      (group) => group.reason === 'target already set'
+      (group) => group.reason === 'more than one anniversary date'
     )?.count,
-    1
+    2
   )
 
   const ungroupedAnniversary = plainContact({
     id: 'c-ungrouped-ann',
+    sourceVersion: '4.0',
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: '', value: '2019-06-01' },
       { id: 'l1', key: 'X-ABLabel', group: '', value: '_$!<Anniversary>!$_' },
@@ -3774,6 +3904,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
 
   const wrongGroupAnniversary = plainContact({
     id: 'c-wrong-group-ann',
+    sourceVersion: '4.0',
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: 'item1', value: '2019-06-01' },
       { id: 'l1', key: 'X-ABLabel', group: 'item2', value: '_$!<Anniversary>!$_' },
@@ -3812,15 +3943,20 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
   check(
     'the fixture counts are exact',
     `${fixtureScan.counts.labels}/${fixtureScan.counts['birthday-year']}/${fixtureScan.counts.anniversary}`,
-    '6/1/1'
+    '6/1/0'
   )
-  check('the fixture total is eight changes', fixtureScan.total, 8)
+  check('the fixture total is seven changes', fixtureScan.total, 7)
   check('the fixture changes two contacts', fixtureScan.contacts, 2)
-  check('the preview is capped at 100 rows', fixtureScan.preview.length, 8)
+  check('the preview is capped at 100 rows', fixtureScan.preview.length, 7)
   check(
     'the fixture skipped reasons are grouped',
     fixtureScan.skipped.map((group) => group.reason).sort().join(','),
-    ['built-in label has no standard equivalent', 'label is empty after cleanup', 'target already set'].sort().join(',')
+    [
+      'another BDAY is already set',
+      'built-in label has no standard equivalent',
+      'label is empty after cleanup',
+      'needs vCard 4.0',
+    ].sort().join(',')
   )
 
   // ---- keep and remove modes on the fixture ----
@@ -3833,15 +3969,15 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
   check('keep mode keeps every X-ABLabel line', countOccurrences(keepText, 'X-ABLabel'), 12)
   check('keep mode keeps every X-ABDATE line', countOccurrences(keepText, 'X-ABDATE'), 4)
   check('keep mode keeps the omit-year parameter', keepText.includes('BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'), true)
-  check('remove mode keeps only skipped X-ABLabel lines', countOccurrences(removeText, 'X-ABLabel'), 5)
-  check('remove mode keeps only skipped X-ABDATE lines', countOccurrences(removeText, 'X-ABDATE'), 3)
+  check('remove mode keeps skipped X-ABLabel lines', countOccurrences(removeText, 'X-ABLabel'), 6)
+  check('remove mode keeps skipped X-ABDATE lines', countOccurrences(removeText, 'X-ABDATE'), 4)
   check('remove mode removes the converted omit-year parameter', removeText.includes('BDAY:--03-15'), true)
   check(
-    'remove mode keeps the other-year parameter',
+    'remove mode drops the conflicting omit-year parameter',
     countOccurrences(removeText, 'X-APPLE-OMIT-YEAR'),
-    1
+    0
   )
-  check('remove mode writes the converted anniversary', removeText.includes('ANNIVERSARY:2019-06-01'), true)
+  check('remove mode does not write the anniversary into a 3.0 card', removeText.includes('ANNIVERSARY:2019-06-01'), false)
   check(
     'remove mode never removes a skipped HomePage label',
     removeText.includes('_$!<HomePage>!$_'),
@@ -3863,11 +3999,15 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
   check('the input contacts array is not replaced', Array.isArray(fixture.contacts), true)
   check('the input Alice phone is not mutated', fixture.contacts[0].tel[0].type, '')
   check('the input Alice keeps its label', fixture.contacts[0].tel[0].label, '_$!<Mobile>!$_')
-  check('unchanged Bob keeps his object', fixtureKeep.contacts[1], fixture.contacts[1])
+  check('changed Bob gets a new object', fixtureKeep.contacts[1] === fixture.contacts[1], false)
   check('unchanged Carol keeps her object', fixtureKeep.contacts[2], fixture.contacts[2])
   check('changed Alice gets a new object', fixtureKeep.contacts[0] === fixture.contacts[0], false)
   check('changed Proto gets a new object', fixtureKeep.contacts[3] === fixture.contacts[3], false)
-  check('the changed contact ids are reported', fixtureKeep.changedContacts.join(','), `${fixture.contacts[0].id},${fixture.contacts[3].id}`)
+  check(
+    'the changed contact ids are reported',
+    fixtureKeep.changedContacts.join(','),
+    `${fixture.contacts[0].id},${fixture.contacts[1].id},${fixture.contacts[3].id}`
+  )
 
   // ---- __proto__ group ----
   const protoContact = fixture.contacts[3]
@@ -3887,6 +4027,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
 
   const protoAnniversary = plainContact({
     id: 'c-proto-ann',
+    sourceVersion: '4.0',
     custom: [
       { id: 'd1', key: 'X-ABDATE', group: '__proto__', value: '2019-06-01' },
       { id: 'l1', key: 'X-ABLabel', group: '__proto__', value: '_$!<Anniversary>!$_' },
@@ -3984,8 +4125,8 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
     aliceTypes(alice4).join(','),
     ['cell', 'x-mother', 'x-母亲', 'x-my-best-friend-mom'].sort().join(',')
   )
-  check('3.0 round trip keeps the converted anniversary', alice3.unknownLines.includes('ANNIVERSARY:2019-06-01'), true)
-  check('4.0 round trip keeps the converted anniversary', alice4.unknownLines.includes('ANNIVERSARY:2019-06-01'), true)
+  check('3.0 round trip has no anniversary', alice3.unknownLines.includes('ANNIVERSARY:2019-06-01'), false)
+  check('4.0 export of a 3.0 contact has no anniversary', alice4.unknownLines.includes('ANNIVERSARY:2019-06-01'), false)
   check('3.0 round trip keeps the birthday without a year', alice3.unknownLines.includes('BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'), true)
   check('4.0 round trip keeps the birthday without a year', alice4.unknownLines.includes('BDAY;X-APPLE-OMIT-YEAR=1604:--03-15'), true)
   check('3.0 round trip keeps the email TYPE', alice3.email[0]?.type, 'work')
@@ -4080,14 +4221,14 @@ console.log('\n== vendor conversion: store adapter ==')
 
   check('the store adapter reports the label count', counts.labels, 6)
   check('the store adapter reports the birthday count', counts['birthday-year'], 1)
-  check('the store adapter reports the anniversary count', counts.anniversary, 1)
-  check('the store adapter reports the total', counts.total, 8)
-  check('the store adapter reports the changed contacts', counts.contacts, 2)
+  check('the store adapter reports the anniversary count', counts.anniversary, 0)
+  check('the store adapter reports the total', counts.total, 7)
+  check('the store adapter reports the changed contacts', counts.contacts, 3)
   check('the store adapter performs one files update', notifications, 1)
   check('the store adapter marks Alice edited', afterAlice.edited, true)
+  check('the store adapter marks Bob edited', afterBob.edited, true)
   check('the store adapter marks Proto edited', afterProto.edited, true)
   check('the store adapter keeps the original raw snapshot', afterAlice.raw, rawAlice)
-  check('the store adapter leaves Bob alone', afterBob, bob)
   check('the store adapter leaves Carol alone', afterCarol, carol)
   check('the store adapter makes the file dirty', isDirty(after), true)
   check('the store adapter creates one undo step', history.canUndo(), true)
@@ -4137,7 +4278,7 @@ console.log('\n== vendor conversion: store adapter ==')
   const removeCounts = convertVendorFieldsForContacts(removeFile.id, null, allRules, true)
   const removeAfter = get(files).find((f) => f.id === removeFile.id)
   const removeAlice = removeAfter.contacts[0]
-  check('the remove-mode store adapter reports the total', removeCounts.total, 8)
+  check('the remove-mode store adapter reports the total', removeCounts.total, 7)
   check(
     'the remove-mode store adapter drops the converted label',
     removeAlice.tel.find((item) => item.value === '+1 555 0100')?.label === undefined,
@@ -4149,9 +4290,9 @@ console.log('\n== vendor conversion: store adapter ==')
     '_$!<HomePage>!$_'
   )
   check(
-    'the remove-mode store adapter drops the converted X-ABDATE',
+    'the remove-mode store adapter keeps the 3.0 X-ABDATE',
     removeAlice.custom.some((item) => item.key === 'X-ABDATE' && item.value === '2019-06-01'),
-    false
+    true
   )
   check(
     'the remove-mode store adapter keeps the other X-ABDATE',
@@ -4159,9 +4300,9 @@ console.log('\n== vendor conversion: store adapter ==')
     true
   )
   check(
-    'the remove-mode store adapter writes the anniversary',
+    'the remove-mode store adapter does not write the anniversary into 3.0',
     removeAlice.unknownLines.includes('ANNIVERSARY:2019-06-01'),
-    true
+    false
   )
   check('the remove-mode store adapter creates one undo step', history.canUndo(), true)
 }
@@ -5410,12 +5551,15 @@ console.log('\n== phone, vendor and media correctness: known failures from AUDIT
 
   // COR-30: an anniversary value must be a real date.
   const invalidAnniversary = parseOne(
-    specCard([
-      'FN:Inv',
-      'N:Inv;;;;',
-      'item1.X-ABDATE:2019-13-45',
-      'item1.X-ABLabel:_$!<Anniversary>!$_',
-    ])
+    specCard(
+      [
+        'FN:Inv',
+        'N:Inv;;;;',
+        'item1.X-ABDATE:2019-13-45',
+        'item1.X-ABLabel:_$!<Anniversary>!$_',
+      ],
+      '4.0'
+    )
   )
   check(
     'COR-30: an impossible anniversary date is not converted',
@@ -5426,13 +5570,16 @@ console.log('\n== phone, vendor and media correctness: known failures from AUDIT
   // COR-31: an empty or equal ANNIVERSARY, and multiple dates, must not
   // block or half-apply the conversion.
   const emptyAnniversary = parseOne(
-    specCard([
-      'FN:Empty',
-      'N:Empty;;;;',
-      'ANNIVERSARY:',
-      'item1.X-ABDATE:2020-07-02',
-      'item1.X-ABLabel:_$!<Anniversary>!$_',
-    ])
+    specCard(
+      [
+        'FN:Empty',
+        'N:Empty;;;;',
+        'ANNIVERSARY:',
+        'item1.X-ABDATE:2020-07-02',
+        'item1.X-ABLabel:_$!<Anniversary>!$_',
+      ],
+      '4.0'
+    )
   )
   check(
     'COR-31: an empty ANNIVERSARY does not block the conversion',
@@ -5441,27 +5588,33 @@ console.log('\n== phone, vendor and media correctness: known failures from AUDIT
   )
 
   const equalAnniversary = parseOne(
-    specCard([
-      'FN:Equal',
-      'N:Equal;;;;',
-      'ANNIVERSARY:2020-07-02',
-      'item1.X-ABDATE:2020-07-02',
-      'item1.X-ABLabel:_$!<Anniversary>!$_',
-    ])
+    specCard(
+      [
+        'FN:Equal',
+        'N:Equal;;;;',
+        'ANNIVERSARY:2020-07-02',
+        'item1.X-ABDATE:2020-07-02',
+        'item1.X-ABLabel:_$!<Anniversary>!$_',
+      ],
+      '4.0'
+    )
   )
   const equalOut = convertVendorFields([equalAnniversary], ['anniversary'], { removeOriginals: true })
     .contacts[0]
   check('COR-31: remove mode drops the duplicate vendor anniversary', equalOut.custom.length, 0)
 
   const twoAnniversaries = parseOne(
-    specCard([
-      'FN:Two',
-      'N:Two;;;;',
-      'item1.X-ABDATE:2019-06-01',
-      'item1.X-ABLabel:_$!<Anniversary>!$_',
-      'item2.X-ABDATE:2020-07-02',
-      'item2.X-ABLabel:_$!<Anniversary>!$_',
-    ])
+    specCard(
+      [
+        'FN:Two',
+        'N:Two;;;;',
+        'item1.X-ABDATE:2019-06-01',
+        'item1.X-ABLabel:_$!<Anniversary>!$_',
+        'item2.X-ABDATE:2020-07-02',
+        'item2.X-ABLabel:_$!<Anniversary>!$_',
+      ],
+      '4.0'
+    )
   )
   check(
     'COR-31: two anniversary dates are treated as ambiguous',
@@ -5560,6 +5713,128 @@ console.log('\n== phone, vendor and media correctness: known failures from AUDIT
     getPhotoInfo(dataUriPhoto).kind,
     'embedded'
   )
+}
+
+console.log('\n== resource limits: known failures from AUDIT.md SEC-4 and SEC-5 ==')
+{
+  const toBase64 = (bytes) => Buffer.from(bytes).toString('base64')
+
+  // SEC-4: the parser stops before building a huge file or card.
+  const largeFile = 'x'.repeat(MAX_VCARD_FILE_CHARS + 1)
+  const largeParse = parseVCardFile(largeFile)
+  check('SEC-4: an oversized file is rejected by the parser', largeParse.contacts.length, 0)
+  check(
+    'SEC-4: the parser warns about the file size',
+    largeParse.warnings.some((warning) => /too large/i.test(warning)),
+    true
+  )
+
+  const manyProperties = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:Many', 'N:Many;;;;']
+  for (let i = 0; i <= MAX_PROPERTIES_PER_CARD; i++) manyProperties.push(`NOTE:${i}`)
+  manyProperties.push('END:VCARD', '')
+  const manyParse = parseVCardFile(manyProperties.join('\r\n'))
+  check('SEC-4: an over-limit card is skipped', manyParse.contacts.length, 0)
+  check(
+    'SEC-4: the parser warns about the property count',
+    manyParse.warnings.some((warning) => /properties was skipped/i.test(warning)),
+    true
+  )
+
+  // SEC-4: the checker keeps only a bounded number of lines per card.
+  const manyCheckLines = ['BEGIN:VCARD', 'VERSION:3.0', 'FN:Many', 'N:Many;;;;']
+  for (let i = 0; i <= MAX_CHECK_CARD_LINES; i++) manyCheckLines.push(`NOTE:${i}`)
+  manyCheckLines.push('END:VCARD', '')
+  const manyCheck = checkVcardText(manyCheckLines.join('\n'))
+  check(
+    'SEC-4: the checker reports the per-card line cap',
+    manyCheck.issues.some((issue) => issue.code === 'card-too-many-properties'),
+    true
+  )
+
+  const largeCheck = checkVcardText('x'.repeat(MAX_CHECK_FILE_CHARS + 1))
+  check(
+    'SEC-4: the checker refuses an oversized file',
+    largeCheck.issues.some((issue) => issue.code === 'file-too-large'),
+    true
+  )
+
+  // SEC-4: the writer drops a photo payload that is too large to fold safely.
+  const oversizedPhoto = plainContact({
+    unknownLines: [`PHOTO;ENCODING=b;TYPE=JPEG:${'A'.repeat(15 * 1024 * 1024)}`],
+  })
+  check(
+    'SEC-4: the writer does not fold an oversized photo',
+    serializeVCardFile([oversizedPhoto]).includes('PHOTO'),
+    false
+  )
+
+  // SEC-5: pixel dimensions are read from the header and capped before decode.
+  function pngHeader(width, height) {
+    const bytes = new Uint8Array(33)
+    const signature = [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]
+    for (let i = 0; i < signature.length; i++) bytes[i] = signature[i]
+    bytes[11] = 13
+    for (let i = 0; i < 4; i++) bytes[12 + i] = 'IHDR'.charCodeAt(i)
+    bytes[16] = (width >>> 24) & 255
+    bytes[17] = (width >>> 16) & 255
+    bytes[18] = (width >>> 8) & 255
+    bytes[19] = width & 255
+    bytes[20] = (height >>> 24) & 255
+    bytes[21] = (height >>> 16) & 255
+    bytes[22] = (height >>> 8) & 255
+    bytes[23] = height & 255
+    return bytes
+  }
+
+  function jpegHeader(width, height) {
+    return new Uint8Array([
+      0xff, 0xd8,
+      0xff, 0xc0, 0x00, 0x11, 0x08,
+      (height >> 8) & 255, height & 255,
+      (width >> 8) & 255, width & 255,
+      0x03, 0x01, 0x11, 0x00, 0x02, 0x11, 0x00, 0x03, 0x11, 0x00,
+      0xff, 0xd9,
+    ])
+  }
+
+  const bigPng = pngHeader(16000, 16000)
+  check('SEC-5: PNG dimensions are read from the header', getImageDimensions(bigPng).width, 16000)
+  const bigPngContact = plainContact({
+    unknownLines: [`PHOTO;ENCODING=b;TYPE=PNG:${toBase64(bigPng)}`],
+  })
+  check(
+    'SEC-5: an oversized PNG is rejected before display',
+    getPhotoInfo(bigPngContact).kind,
+    'invalid'
+  )
+
+  const bigJpeg = jpegHeader(16000, 16000)
+  check('SEC-5: JPEG dimensions are read from the header', getImageDimensions(bigJpeg).height, 16000)
+  const photoTarget = plainContact()
+  check('SEC-5: setPhoto rejects an oversized JPEG', setPhoto(photoTarget, bigJpeg) === photoTarget, true)
+  check(
+    'SEC-5: the pixel cap is forty megapixels',
+    MAX_PHOTO_PIXELS >= 40_000_000 && MAX_PHOTO_BYTES === MAX_UPLOAD_PHOTO_BYTES,
+    true
+  )
+}
+
+// QUAL-9: only the topmost dialog layer handles Escape.
+{
+  const { createModalStack } = await import('../src/components/modal.js')
+  const stack = createModalStack()
+  const outer = { id: 'outer' }
+  const inner = { id: 'inner' }
+
+  stack.push(outer)
+  check('QUAL-9: a single dialog is the top layer', stack.isTop(outer), true)
+  stack.push(inner)
+  check('QUAL-9: the topmost dialog handles Escape', stack.isTop(inner), true)
+  check('QUAL-9: the dialog behind does not handle Escape', stack.isTop(outer), false)
+  stack.remove(inner)
+  check('QUAL-9: closing the top dialog leaves the dialog behind on top', stack.isTop(outer), true)
+  stack.remove(outer)
+  check('QUAL-9: the modal stack is empty after the last close', stack.size(), 0)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

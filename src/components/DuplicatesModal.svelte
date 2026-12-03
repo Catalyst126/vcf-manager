@@ -10,6 +10,7 @@
   } from '../lib/duplicates.js'
   import { MATCH_REASON_LABELS } from '../lib/compare.js'
   import ContactDiff from './ContactDiff.svelte'
+  import { modal, rememberModalTrigger } from './modal.js'
 
   export let file
   export let onClose = () => {}
@@ -19,17 +20,20 @@
   let primaryOverrides = new Map()
   let choiceOverrides = new Map()
   let confirmation = null
+  let dialogEl
   let message = ''
 
-  function safeGroups(contacts, nameOnly) {
+  function scanDuplicateGroups(contacts, nameOnly) {
     try {
-      return findDuplicateGroups(contacts, { matchNameOnly: nameOnly })
+      return { groups: findDuplicateGroups(contacts, { matchNameOnly: nameOnly }), error: '' }
     } catch {
-      return []
+      return { groups: [], error: 'Could not scan for duplicates. Try again.' }
     }
   }
 
-  $: allGroups = safeGroups(file?.contacts, matchNameOnly)
+  $: duplicateScan = scanDuplicateGroups(file?.contacts, matchNameOnly)
+  $: allGroups = duplicateScan.groups
+  $: scanError = duplicateScan.error
   $: groups = allGroups.filter((group) => !hiddenGroupIds.has(group.id))
 
   $: resolvedPrimaryIds = new Map(
@@ -53,17 +57,23 @@
     })
   )
 
-  $: conflictsByGroup = new Map(
-    groups.map((group) => {
-      let conflicts = []
+  function scanConflicts(groupList, primaryIds) {
+    const byGroup = new Map()
+    const errors = new Set()
+    for (const group of groupList) {
       try {
-        conflicts = findMergeConflicts(group.contacts, resolvedPrimaryIds.get(group.id))
+        byGroup.set(group.id, findMergeConflicts(group.contacts, primaryIds.get(group.id)))
       } catch {
-        conflicts = []
+        byGroup.set(group.id, [])
+        errors.add(group.id)
       }
-      return [group.id, conflicts]
-    })
-  )
+    }
+    return { byGroup, errors }
+  }
+
+  $: conflictScan = scanConflicts(groups, resolvedPrimaryIds)
+  $: conflictsByGroup = conflictScan.byGroup
+  $: conflictErrors = conflictScan.errors
 
   $: resolvedChoices = new Map(
     groups.flatMap((group) => {
@@ -124,6 +134,11 @@
   }
 
   function requestMerge(group) {
+    if (conflictErrors.has(group.id)) {
+      message = 'Could not check merge conflicts for this group, so merging is disabled.'
+      return
+    }
+    rememberModalTrigger(dialogEl)
     confirmation = {
       kind: 'merge',
       groupId: group.id,
@@ -135,6 +150,7 @@
   }
 
   function requestDelete(group) {
+    rememberModalTrigger(dialogEl)
     confirmation = {
       kind: 'delete',
       groupId: group.id,
@@ -145,6 +161,7 @@
   }
 
   function requestBulk() {
+    rememberModalTrigger(dialogEl)
     confirmation = {
       kind: 'bulk',
       groupIds: identicalPlan.groups.map((group) => group.id),
@@ -216,12 +233,7 @@
     }
   }
 
-  function onKeydown(event) {
-    if (event.key !== 'Escape') return
-    if (confirmation) {
-      confirmation = null
-      return
-    }
+  function handleEscape() {
     onClose()
   }
 
@@ -245,13 +257,11 @@
       : `This keeps one contact and removes ${confirmation?.removedCount ?? 0} other cop${confirmation?.removedCount === 1 ? 'y' : 'ies'} in this group.`
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(event) => event.target === event.currentTarget && onClose()} role="presentation">
-  <div class="dialog" role="dialog" aria-label="Find duplicates" aria-modal="true" tabindex="-1">
+<div class="backdrop" use:modal={handleEscape} on:click={(event) => event.target === event.currentTarget && onClose()} role="presentation">
+  <div class="dialog" bind:this={dialogEl} role="dialog" aria-label="Find duplicates" aria-modal="true" tabindex="-1">
     <p class="title">Find duplicates</p>
     <p class="summary">
-      {allGroups.length} group{allGroups.length === 1 ? '' : 's'} of duplicate contacts found.
+      {scanError ? 'Duplicate scan failed.' : `${allGroups.length} group${allGroups.length === 1 ? '' : 's'} of duplicate contacts found.`}
     </p>
 
     <label class="name-only">
@@ -259,12 +269,23 @@
       <span>Also match contacts with the same name only (less certain)</span>
     </label>
 
+    {#if scanError}
+      <div class="message error" role="alert">{scanError}</div>
+    {/if}
+
     {#if message}
       <div class="message" role="status">{message}</div>
     {/if}
 
     {#if confirmation}
-      <div class="confirm" role="alertdialog" aria-label={confirmationTitle}>
+      <div
+        class="confirm"
+        role="alertdialog"
+        aria-modal="true"
+        aria-label={confirmationTitle}
+        tabindex="-1"
+        use:modal={cancelConfirmation}
+      >
         <p class="confirm-title">{confirmationTitle}</p>
         <p class="confirm-detail">{confirmationDetail}</p>
         <p class="confirm-warning">
@@ -275,16 +296,19 @@
           <button class="primary" on:click={confirmAction}>{confirmationButton}</button>
         </div>
       </div>
-    {:else if groups.length === 0}
+    {:else if groups.length === 0 && !scanError}
       <p class="hint">No duplicate contacts found.</p>
     {:else}
       {#if identicalPlan.groups.length > 0}
         <div class="bulk">
-          <button class="primary" on:click={requestBulk}>
+          <button class="primary" disabled={scanError || conflictErrors.size > 0} on:click={requestBulk}>
             Merge all identical duplicates ({identicalPlan.groups.length} groups)
           </button>
           <span class="hint">Removes {identicalPlan.removedCount} contacts.</span>
         </div>
+        {#if conflictErrors.size > 0}
+          <p class="error" role="alert">Could not check merge conflicts for every group, so bulk merging is disabled.</p>
+        {/if}
       {/if}
 
       {#each groups as group, index (group.id)}
@@ -350,10 +374,17 @@
           {/if}
 
           <div class="group-actions">
-            <button class="primary" on:click={() => requestMerge(group)}>Merge</button>
-            <button class="danger" on:click={() => requestDelete(group)}>Delete the other copies</button>
+            <button class="primary" disabled={conflictErrors.has(group.id)} on:click={() => requestMerge(group)}>
+              Merge
+            </button>
+            <button class="danger" on:click={() => requestDelete(group)}>
+              Delete the other copies
+            </button>
             <button class="ghost" on:click={() => hideGroup(group)}>Not duplicates</button>
           </div>
+          {#if conflictErrors.has(group.id)}
+            <p class="error" role="alert">Could not check merge conflicts for this group, so merging is disabled.</p>
+          {/if}
         </div>
       {/each}
     {/if}
@@ -431,6 +462,16 @@
     border-radius: var(--radius);
     font-size: 12.5px;
     color: var(--text);
+  }
+
+  .message.error,
+  .error {
+    color: var(--warn);
+  }
+
+  .error {
+    margin: 0;
+    font-size: 12.5px;
   }
 
   .bulk {

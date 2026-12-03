@@ -2,6 +2,7 @@
   import { activeFileId, createFileFromContacts, files } from '../lib/file-state.js'
   import { compareForCleanup, MATCH_REASON_LABELS } from '../lib/compare.js'
   import ContactCompare from './ContactCompare.svelte'
+  import { modal } from './modal.js'
 
   export let onClose = () => {}
 
@@ -11,12 +12,23 @@
   let includeWeak = false
   let showMatches = false
   let result = null
+  let actionError = ''
 
   $: targetFile = $files.find((f) => f.id === targetId) ?? $files[0] ?? null
   $: otherFiles = $files.filter((f) => f.id !== targetFile?.id)
   $: referenceFiles = otherFiles.filter((f) => selectedRefIds.includes(f.id))
-  $: comparison =
-    targetFile && referenceFiles.length > 0 ? compareForCleanup(targetFile, referenceFiles, { includeWeak }) : null
+  $: comparisonScan = safeComparison(targetFile, referenceFiles, includeWeak)
+  $: comparison = comparisonScan.result
+  $: compareError = comparisonScan.error
+
+  function safeComparison(target, refs, weak) {
+    if (!target || refs.length === 0) return { result: null, error: '' }
+    try {
+      return { result: compareForCleanup(target, refs, { includeWeak: weak }), error: '' }
+    } catch {
+      return { result: null, error: 'Could not compare these files.' }
+    }
+  }
 
   function changeTarget(e) {
     targetId = e.target.value
@@ -38,19 +50,18 @@
 
   function createCleaned() {
     if (!comparison || comparison.remove.length === 0) return
-    const base = targetFile.name.replace(/\.vcf$/i, '')
-    const file = createFileFromContacts(`${base} (cleaned).vcf`, comparison.keep)
-    result = { name: file.name, count: file.contacts.length }
-  }
-
-  function onKeydown(e) {
-    if (e.key === 'Escape') onClose()
+    actionError = ''
+    try {
+      const base = targetFile.name.replace(/\.vcf$/i, '')
+      const file = createFileFromContacts(`${base} (cleaned).vcf`, comparison.keep)
+      result = { name: file.name, count: file.contacts.length }
+    } catch {
+      actionError = 'Could not create the cleaned file.'
+    }
   }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(e) => e.target === e.currentTarget && onClose()} role="presentation">
+<div class="backdrop" use:modal={onClose} on:click={(e) => e.target === e.currentTarget && onClose()} role="presentation">
   <div class="dialog" class:wide={tab === 'compare' && !result} role="dialog" aria-label="Compare files" aria-modal="true" tabindex="-1">
     {#if result}
       <p class="title">Done</p>
@@ -61,11 +72,11 @@
     {:else}
       <p class="title">Compare files</p>
 
-      <div class="tabs" role="tablist">
-        <button role="tab" aria-selected={tab === 'cleanup'} class:active={tab === 'cleanup'} on:click={() => (tab = 'cleanup')}>
+      <div class="tabs">
+        <button aria-pressed={tab === 'cleanup'} class:active={tab === 'cleanup'} on:click={() => (tab = 'cleanup')}>
           Clean up
         </button>
-        <button role="tab" aria-selected={tab === 'compare'} class:active={tab === 'compare'} on:click={() => (tab = 'compare')}>
+        <button aria-pressed={tab === 'compare'} class:active={tab === 'compare'} on:click={() => (tab = 'compare')}>
           Compare contacts
         </button>
       </div>
@@ -105,6 +116,8 @@
 
         {#if !referenceFiles.length}
           <p class="hint">Choose at least one file to compare against.</p>
+        {:else if !comparison}
+          <p class="error" role="alert">{compareError || 'Could not compare these files.'}</p>
         {:else}
           <p class="summary">
             <strong>{comparison.keep.length}</strong> will be kept.
@@ -135,6 +148,10 @@
           {:else}
             <p class="hint">No matching contacts found.</p>
           {/if}
+        {/if}
+
+        {#if actionError}
+          <p class="error" role="alert">{actionError}</p>
         {/if}
 
         <div class="actions">
@@ -288,6 +305,12 @@
     margin: 0;
     font-size: 12px;
     color: var(--text-faint);
+  }
+
+  .error {
+    margin: 0;
+    font-size: 12.5px;
+    color: var(--warn);
   }
 
   .weak {

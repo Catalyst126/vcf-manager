@@ -8,6 +8,25 @@ import { newId } from './id.js'
 
 const SIMPLE_MODELED_KEYS = new Set(['fn', 'n', 'org', 'title', 'note', 'nickname'])
 
+/** Hard limits so a malformed or hostile file cannot exhaust the tab. */
+export const MAX_VCARD_FILE_CHARS = 20 * 1024 * 1024
+export const MAX_VCARD_LINES = 250_000
+export const MAX_PROPERTIES_PER_CARD = 10_000
+
+/** Count line breaks without allocating a line array. */
+function countLineBreaks(text) {
+  let count = 0
+  for (let i = 0; i < text.length; i++) {
+    const code = text.charCodeAt(i)
+    if (code === 10) count++
+    else if (code === 13) {
+      count++
+      if (text.charCodeAt(i + 1) === 10) i++
+    }
+  }
+  return count
+}
+
 function stripLeadingBom(text) {
   return text.charCodeAt(0) === 0xfeff ? text.slice(1) : text
 }
@@ -522,38 +541,74 @@ export function parsePhotoLine(line) {
 
 /** Parse a full .vcf file's text into { contacts, warnings }. */
 export function parseVCardFile(text) {
-  const lines = unfoldLines(text)
+  const source = typeof text === 'string' ? text : String(text ?? '')
+  if (source.length > MAX_VCARD_FILE_CHARS) {
+    return {
+      contacts: [],
+      warnings: [
+        `File is too large to open (limit ${Math.round(MAX_VCARD_FILE_CHARS / (1024 * 1024))} MB).`,
+      ],
+      versionsSeen: [],
+    }
+  }
+  if (countLineBreaks(source) > MAX_VCARD_LINES) {
+    return {
+      contacts: [],
+      warnings: [`File has too many lines to open (limit ${MAX_VCARD_LINES}).`],
+      versionsSeen: [],
+    }
+  }
+
+  const lines = unfoldLines(source)
   const blocks = []
+  const warnings = []
   let current = null
   let currentRaw = []
+  let overflow = false
 
   for (const line of lines) {
     if (/^BEGIN:VCARD$/i.test(line.trim())) {
       // A nested BEGIN closes the previous unterminated block instead of
       // discarding it.
-      if (current) blocks.push({ lines: current, raw: currentRaw.join('\n') })
+      if (current && !overflow) blocks.push({ lines: current, raw: currentRaw.join('\n') })
       current = []
       currentRaw = [line]
+      overflow = false
     } else if (/^END:VCARD$/i.test(line.trim())) {
       if (current) {
-        currentRaw.push(line)
-        blocks.push({ lines: current, raw: currentRaw.join('\n') })
+        if (overflow) {
+          warnings.push(
+            `A card with more than ${MAX_PROPERTIES_PER_CARD} properties was skipped.`
+          )
+        } else {
+          currentRaw.push(line)
+          blocks.push({ lines: current, raw: currentRaw.join('\n') })
+        }
       }
       current = null
+      overflow = false
     } else if (current) {
-      current.push(line)
-      currentRaw.push(line)
+      if (!overflow) {
+        current.push(line)
+        currentRaw.push(line)
+        if (current.length > MAX_PROPERTIES_PER_CARD) overflow = true
+      }
     }
   }
-  if (current) blocks.push({ lines: current, raw: currentRaw.join('\n') })
+  if (current) {
+    if (overflow) {
+      warnings.push(`A card with more than ${MAX_PROPERTIES_PER_CARD} properties was skipped.`)
+    } else {
+      blocks.push({ lines: current, raw: currentRaw.join('\n') })
+    }
+  }
 
   const contacts = blocks.map((b) => parseContactBlock(b.lines, b.raw))
   const versionsSeen = new Set(contacts.map((c) => c.sourceVersion))
-  const warnings = []
   if (versionsSeen.has('2.1')) {
     warnings.push('Source file contains vCard 2.1 entries — some fields may have parsed lossily.')
   }
-  if (contacts.length === 0) {
+  if (contacts.length === 0 && warnings.length === 0) {
     warnings.push('No BEGIN:VCARD / END:VCARD blocks were found in this file.')
   }
 

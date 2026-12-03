@@ -1,5 +1,5 @@
 <script>
-  import { onDestroy } from 'svelte'
+  import { createEventDispatcher, onDestroy } from 'svelte'
   import ContactEditor from './ContactEditor.svelte'
   import { updateContact, selection, toggleSelect } from '../lib/file-state.js'
   import { getCategories } from '../lib/categories.js'
@@ -7,6 +7,8 @@
 
   export let contact
   export let fileId
+
+  const dispatch = createEventDispatcher()
 
   let open = false
   let showRaw = false
@@ -61,7 +63,13 @@
       on:change={() => toggleSelect(fileId, contact.id)}
       aria-label={`Select ${contact.fn}`}
     />
-    <span class="drag-handle" aria-hidden="true" title="Drag to another open file">⠿</span>
+    <button
+      class="drag-handle"
+      type="button"
+      title="Move to another open file"
+      aria-label={`Move ${contact.fn} to another file`}
+      on:click={() => dispatch('movetofile', contact.id)}
+    >⠿</button>
     <button class="summary" on:click={() => (open = !open)} aria-expanded={open}>
       <span class="caret">{open ? '▾' : '▸'}</span>
       <span class="fn">{contact.fn}</span>
@@ -212,6 +220,10 @@
     display: flex;
     align-items: center;
     justify-content: center;
+    background: none;
+    border: none;
+    padding: 0;
+    font: inherit;
     color: var(--text-faint);
     cursor: grab;
   }

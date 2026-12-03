@@ -1,5 +1,6 @@
 <script>
   import { summarizeCheck } from '../lib/vcard-check.js'
+  import { modal } from './modal.js'
 
   export let check = null
   export let fileName = ''
@@ -9,15 +10,9 @@
   $: versionText = summary.versions.length
     ? summary.versions.map((entry) => `vCard ${entry.version}: ${entry.count}`).join(' · ')
     : 'No version lines found.'
-
-  function onKeydown(event) {
-    if (event.key === 'Escape') onClose()
-  }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(e) => e.target === e.currentTarget && onClose()} role="presentation">
+<div class="backdrop" use:modal={onClose} on:click={(e) => e.target === e.currentTarget && onClose()} role="presentation">
   <div class="dialog" role="dialog" aria-label="Check file" aria-modal="true" tabindex="-1">
     <p class="title">Check file</p>
     <p class="file-name" title={fileName}>{fileName}</p>

@@ -1,5 +1,6 @@
 <script>
   import { settings, updateSetting, DRAG_ACTIONS } from '../lib/settings.js'
+  import { popover } from './modal.js'
 
   export let onClose = () => {}
 
@@ -18,7 +19,7 @@
   }
 </script>
 
-<div class="panel" use:clickOutside role="dialog" aria-label="Settings">
+<div class="panel" use:clickOutside use:popover={onClose} role="dialog" aria-label="Settings">
   <div class="title">Settings</div>
 
   <fieldset>

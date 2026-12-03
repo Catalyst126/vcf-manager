@@ -1,5 +1,6 @@
 <script>
   import { countMediaRemovals } from '../lib/media-fields.js'
+  import { modal } from './modal.js'
 
   export let fileContacts = []
   export let selectedContacts = []
@@ -13,19 +14,13 @@
   $: targets = scope === 'all' ? fileContacts : selectedContacts
   $: count = countMediaRemovals(targets, { photos, birthdays })
 
-  function onKeydown(e) {
-    if (e.key === 'Escape') onCancel()
-  }
-
   function apply() {
     if (count === 0) return
     onApply({ contactIds: targets.map((contact) => contact.id), photos, birthdays })
   }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
+<div class="backdrop" use:modal={onCancel} on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
   <div class="dialog" role="dialog" aria-label="Remove photos or birthdays" aria-modal="true" tabindex="-1">
     <p class="title">Remove photos or birthdays</p>
 

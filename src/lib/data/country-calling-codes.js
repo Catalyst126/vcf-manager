@@ -197,6 +197,7 @@ export const COUNTRY_CALLING_CODES = [
   { iso: 'VC', name: 'Saint Vincent and the Grenadines', code: '1', trunk: '', keepTrunk: false },
   { iso: 'WS', name: 'Samoa', code: '685', trunk: null, keepTrunk: false },
   { iso: 'SM', name: 'San Marino', code: '378', trunk: null, keepTrunk: false },
+  { iso: 'ST', name: 'São Tomé and Príncipe', code: '239', trunk: '', keepTrunk: false },
   { iso: 'SA', name: 'Saudi Arabia', code: '966', trunk: '0', keepTrunk: false },
   { iso: 'SN', name: 'Senegal', code: '221', trunk: null, keepTrunk: false },
   { iso: 'RS', name: 'Serbia', code: '381', trunk: '0', keepTrunk: false },

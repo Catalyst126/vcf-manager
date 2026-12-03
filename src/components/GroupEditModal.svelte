@@ -1,4 +1,5 @@
 <script>
+  import { modal } from './modal.js'
   import {
     categoriesEqual,
     collectGroupCounts,
@@ -51,10 +52,6 @@
       : [...selectedChips, name]
   }
 
-  function onKeydown(e) {
-    if (e.key === 'Escape') onCancel()
-  }
-
   function apply() {
     if (changes === 0) return
     if (!singleName && mode === 'replace' && names.length === 0 && !confirming) {
@@ -65,9 +62,7 @@
   }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
+<div class="backdrop" use:modal={onCancel} on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
   <div class="dialog" role="dialog" aria-label={title} aria-modal="true" tabindex="-1">
     <p class="title">{title}</p>
 
@@ -293,7 +288,7 @@
 
   .danger {
     background: var(--warn);
-    color: #fff;
+    color: #201405;
     border-color: var(--warn);
     font-weight: 600;
   }

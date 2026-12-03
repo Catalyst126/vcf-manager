@@ -1,4 +1,6 @@
 <script>
+  import { modal } from './modal.js'
+
   export let count
   export let onApply = () => {}
   export let onCancel = () => {}
@@ -13,18 +15,12 @@
   let fieldKey = 'org'
   let value = ''
 
-  function onKeydown(e) {
-    if (e.key === 'Escape') onCancel()
-  }
-
   function apply() {
     onApply(fieldKey, value)
   }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
+<div class="backdrop" use:modal={onCancel} on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
   <div class="dialog" role="dialog" aria-label="Batch edit field" aria-modal="true" tabindex="-1">
     <p class="title">Set a field on {count} selected contact{count === 1 ? '' : 's'}</p>
 

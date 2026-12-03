@@ -13,6 +13,7 @@ import { removeBirthday, removePhoto } from './media-fields.js'
 import { removeUnusedGroupPrefixes, removeVendorFields } from './vendor-fields.js'
 import { buildPhonePlan } from './phone-normalize.js'
 import { convertVendorFields } from './vendor-convert.js'
+import { isIdentical } from './duplicates.js'
 import * as history from './history.js'
 
 export const MAX_RECOMMENDED_FILES = 5
@@ -89,6 +90,8 @@ function snapshotFiles(list) {
     versionsSeen: file.versionsSeen,
     check: file.check,
     revision: file.revision,
+    savedRevision: file.savedRevision,
+    unverifiedExportRevision: file.unverifiedExportRevision ?? null,
   }))
 }
 
@@ -107,6 +110,8 @@ function commit(label, updater) {
 
 /** Restore a history snapshot, then keep selection and the active file valid. */
 function applyHistorySnapshot(snapshot) {
+  pendingClose.set(null)
+  pendingDrop.set(null)
   const currentById = new Map(get(files).map((file) => [file.id, file]))
   const nextFiles = snapshot.map((entry) => ({
     id: entry.id,
@@ -121,7 +126,10 @@ function applyHistorySnapshot(snapshot) {
       ? currentById.get(entry.id).savedRevision
       : savedRevisionByFileId.has(entry.id)
         ? savedRevisionByFileId.get(entry.id)
-        : entry.revision,
+        : entry.savedRevision,
+    unverifiedExportRevision: currentById.has(entry.id)
+      ? currentById.get(entry.id).unverifiedExportRevision ?? null
+      : entry.unverifiedExportRevision ?? null,
   }))
 
   files.update(() => nextFiles)
@@ -185,7 +193,11 @@ export function isDirty(file) {
 
 /** Ids of every open file that would lose changes if the tab closed. */
 export const dirtyFiles = derived(files, ($files) =>
-  new Set($files.filter((f) => isDirty(f)).map((f) => f.id))
+  new Set(
+    $files
+      .filter((f) => isDirty(f) || (f.unverifiedExportRevision != null && f.unverifiedExportRevision === f.revision))
+      .map((f) => f.id)
+  )
 )
 
 /** Pure decision for the beforeunload handler: only block when something is dirty. */
@@ -268,6 +280,7 @@ export function closeFile(id) {
     const remaining = current.filter((f) => f.id !== id)
     return remaining.length === current.length ? current : remaining
   })
+  savedRevisionByFileId.delete(id)
   activeFileId.update((current) => (current === id ? (get(files)[0]?.id ?? null) : current))
   selection.update((current) => {
     if (!current.has(id)) return current
@@ -286,10 +299,22 @@ export function setActiveFile(id) {
 export function markExported(fileId) {
   files.update((current) =>
     current.map((f) => {
-      if (f.id !== fileId || f.savedRevision === f.revision) return f
+      if (f.id !== fileId) return f
+      if (f.savedRevision === f.revision && f.unverifiedExportRevision === f.revision) return f
       savedRevisionByFileId.set(fileId, f.revision)
-      return { ...f, savedRevision: f.revision }
+      return { ...f, savedRevision: f.revision, unverifiedExportRevision: f.revision }
     })
+  )
+}
+
+/** The user confirmed the exported file exists, so the unload warning can stop. */
+export function confirmExported(fileId) {
+  files.update((current) =>
+    current.map((f) =>
+      f.id === fileId && f.unverifiedExportRevision != null
+        ? { ...f, unverifiedExportRevision: null }
+        : f
+    )
   )
 }
 
@@ -323,19 +348,20 @@ export function confirmClose() {
 export function updateContact(fileId, contactId, updatedContact) {
   if (!fileId || !contactId || !updatedContact) return false
   let changed = false
+  const storedContact = JSON.parse(JSON.stringify(updatedContact))
   commit('Edit contact', (current) => {
     const file = current.find((f) => f.id === fileId)
     if (!file) return current
     const original = file.contacts.find((c) => c.id === contactId)
     if (!original) return current
     // Saving without changing a value must not create an undo step.
-    if (JSON.stringify(original) === JSON.stringify(updatedContact)) return current
+    if (JSON.stringify(original) === JSON.stringify(storedContact)) return current
     changed = true
     return current.map((f) =>
       f.id === fileId
         ? {
             ...f,
-            contacts: f.contacts.map((c) => (c.id === contactId ? updatedContact : c)),
+            contacts: f.contacts.map((c) => (c.id === contactId ? storedContact : c)),
             revision: newRevision(),
           }
         : f
@@ -363,7 +389,7 @@ export function addMissingUids(fileId) {
       const contacts = file.contacts.map((c) => {
         if (hasUid(c)) return c
         fixed++
-        return { ...c, unknownLines: [...(c.unknownLines ?? []), `UID:${crypto.randomUUID()}`] }
+        return { ...c, unknownLines: [...(c.unknownLines ?? []), `UID:${newId('uid')}`] }
       })
       if (fixed === 0) return current
       return current.map((f) => (f.id === fileId ? { ...f, contacts, revision: newRevision() } : f))
@@ -372,13 +398,16 @@ export function addMissingUids(fileId) {
   return fixed
 }
 
-/** Deep-clone a contact, giving it a fresh top-level id so it's independent
- * of the original once it lives in another file (sub-field ids like
- * tel-xxx don't need to change — they only need to be unique within one
- * contact's own arrays). */
+/** Deep-clone a contact, giving it fresh ids at every level so merging two
+ * copies cannot put two rows with the same sub-item id into one contact. */
 function cloneContact(contact) {
   const copy = JSON.parse(JSON.stringify(contact))
   copy.id = newId('c')
+  for (const field of ['tel', 'email', 'url', 'adr', 'custom']) {
+    if (Array.isArray(copy[field])) {
+      copy[field] = copy[field].map((item) => ({ ...item, id: newId(field) }))
+    }
+  }
   return copy
 }
 
@@ -416,13 +445,20 @@ export function createFileFromContacts(name, contacts) {
   return file
 }
 
+function sameFileResult() {
+  const result = []
+  result.sameFile = true
+  return result
+}
+
 /**
  * Copy any number of contacts from one open file into another, in one
  * atomic store update. Returns the new contacts' ids (in the same order as
  * contactIds), skipping any id that wasn't found.
  */
 export function batchCopyToFile(sourceFileId, contactIds, targetFileId) {
-  if (!sourceFileId || !targetFileId || sourceFileId === targetFileId || contactIds.length === 0) return []
+  if (!sourceFileId || !targetFileId || contactIds.length === 0) return []
+  if (sourceFileId === targetFileId) return sameFileResult()
 
   const sourceFile = get(files).find((f) => f.id === sourceFileId)
   const idSet = new Set(contactIds)
@@ -449,13 +485,15 @@ export function batchCopyToFile(sourceFileId, contactIds, targetFileId) {
  * ids that were actually found and moved.
  */
 export function batchMoveToFile(sourceFileId, contactIds, targetFileId) {
-  if (!sourceFileId || !targetFileId || sourceFileId === targetFileId || contactIds.length === 0) return []
+  if (!sourceFileId || !targetFileId || contactIds.length === 0) return []
+  if (sourceFileId === targetFileId) return sameFileResult()
 
   const sourceFile = get(files).find((f) => f.id === sourceFileId)
   const targetFile = get(files).find((f) => f.id === targetFileId)
   if (!sourceFile || !targetFile) return []
   const idSet = new Set(contactIds)
-  const toMove = sourceFile.contacts.filter((c) => idSet.has(c.id))
+  const targetIds = new Set(targetFile.contacts.map((c) => c.id))
+  const toMove = sourceFile.contacts.filter((c) => idSet.has(c.id) && !targetIds.has(c.id))
   if (toMove.length === 0) return []
   const movedIds = new Set(toMove.map((c) => c.id))
 
@@ -469,6 +507,7 @@ export function batchMoveToFile(sourceFileId, contactIds, targetFileId) {
         return f
       })
   )
+  removeIdsFromSelection(sourceFileId, movedIds)
   return [...movedIds]
 }
 
@@ -868,6 +907,14 @@ export function mergeDuplicateGroups(fileId, merges) {
   for (const primaryId of [...plans.keys()]) {
     if (!existingIds.has(primaryId)) plans.delete(primaryId)
   }
+  const contactsById = new Map(file.contacts.map((contact) => [contact.id, contact]))
+  for (const [primaryId, merge] of [...plans]) {
+    const primary = contactsById.get(primaryId)
+    const removed = (Array.isArray(merge.removedIds) ? merge.removedIds : [])
+      .map((id) => contactsById.get(id))
+      .filter(Boolean)
+    if (removed.some((contact) => !isIdentical(primary, contact))) plans.delete(primaryId)
+  }
   if (plans.size === 0) return 0
 
   const removeSet = new Set()
@@ -964,7 +1011,8 @@ export function requestDrop(sourceFileId, contactIds, targetFileId) {
   const sourceFile = all.find((f) => f.id === sourceFileId)
   const targetFile = all.find((f) => f.id === targetFileId)
   if (!sourceFile || !targetFile) return
-  const found = sourceFile.contacts.filter((c) => ids.includes(c.id))
+  const idSet = new Set(ids)
+  const found = sourceFile.contacts.filter((c) => idSet.has(c.id))
   if (found.length === 0) return
 
   pendingDrop.set({
@@ -982,7 +1030,8 @@ export function resolveDrop(action) {
   const drop = get(pendingDrop)
   pendingDrop.set(null)
   if (!drop) return
-  if (action === 'copy') batchCopyToFile(drop.sourceFileId, drop.contactIds, drop.targetFileId)
-  else if (action === 'move') batchMoveToFile(drop.sourceFileId, drop.contactIds, drop.targetFileId)
-  clearSelection(drop.sourceFileId)
+  let applied = []
+  if (action === 'copy') applied = batchCopyToFile(drop.sourceFileId, drop.contactIds, drop.targetFileId)
+  else if (action === 'move') applied = batchMoveToFile(drop.sourceFileId, drop.contactIds, drop.targetFileId)
+  if (applied.length > 0) clearSelection(drop.sourceFileId)
 }

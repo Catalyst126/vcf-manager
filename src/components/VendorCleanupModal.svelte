@@ -6,6 +6,7 @@
     summarizeVendorSelection,
     vendorSelectionKeys,
   } from '../lib/vendor-fields.js'
+  import { modal } from './modal.js'
 
   export let fileContacts = []
   export let selectedContacts = []
@@ -78,15 +79,9 @@
       removePrefixes,
     })
   }
-
-  function onKeydown(e) {
-    if (e.key === 'Escape') onCancel()
-  }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-<div class="backdrop" on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
+<div class="backdrop" use:modal={onCancel} on:click={(e) => e.target === e.currentTarget && onCancel()} role="presentation">
   <div class="dialog" role="dialog" aria-label="Vendor fields" aria-modal="true" tabindex="-1">
     <p class="title">Vendor fields</p>
 

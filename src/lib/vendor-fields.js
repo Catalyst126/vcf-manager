@@ -12,7 +12,25 @@ export const GROUP_PREFIX_ENTRY = 'Property-group prefixes (item1.)'
 
 /** Prefixes we are confident about. Longest/most specific first. */
 export const VENDOR_PREFIXES = [
-  { vendor: 'Apple', prefixes: ['X-AB', 'X-APPLE-', 'X-ADDRESSBOOKSERVER-'] },
+  {
+    vendor: 'Apple',
+    prefixes: [
+      'X-AB',
+      'X-APPLE-',
+      'X-ADDRESSBOOKSERVER-',
+      'X-PHONETIC-',
+      'X-SOCIALPROFILE',
+      'X-AIM',
+      'X-MSN',
+      'X-SKYPE',
+      'X-ICQ',
+      'X-JABBER',
+      'X-YAHOO',
+      'X-GOOGLE-TALK',
+      'X-QQ',
+      'X-WECHAT',
+    ],
+  },
   { vendor: 'Android', prefixes: ['X-ANDROID-', 'X-PHONETIC-'] },
   { vendor: 'Microsoft', prefixes: ['X-MS-'] },
   { vendor: 'Evolution', prefixes: ['X-EVOLUTION-'] },
@@ -20,6 +38,10 @@ export const VENDOR_PREFIXES = [
   { vendor: 'Mozilla', prefixes: ['X-MOZILLA-'] },
   { vendor: 'WhatsApp', prefixes: ['X-WA-'] },
 ]
+
+// Prefixes used by more than one vendor. `detectVendor` names the first
+// (Apple), while the scanner lists the field under every vendor that uses it.
+const SHARED_VENDORS = new Map([['X-PHONETIC-', ['Apple', 'Android']]])
 
 const MODEL_LISTS = ['tel', 'email', 'url', 'adr']
 const MAX_SAMPLES = 3
@@ -61,6 +83,13 @@ function truncatedSample(value) {
 /** Every vendor field line on one contact, including labels attached to
  * modeled phone/email/URL/address items. A line present in both custom and
  * unknownLines is only reported once. */
+function vendorsFor(property) {
+  for (const [prefix, vendors] of SHARED_VENDORS) {
+    if (property.startsWith(prefix)) return vendors
+  }
+  return [detectVendor(property)]
+}
+
 function contactFields(contact) {
   const fields = []
   if (!contact || typeof contact !== 'object') return fields
@@ -72,7 +101,9 @@ function contactFields(contact) {
     if (!item || typeof item !== 'object') continue
     const property = normalizeVendorPropertyName(item.key)
     if (!property.startsWith('X-')) continue
-    fields.push({ vendor: detectVendor(property), property, value: item.value, kind: 'custom', index })
+    for (const vendor of vendorsFor(property)) {
+      fields.push({ vendor, property, value: item.value, kind: 'custom', index })
+    }
     signatures.add(`${validGroup(item.group)}\u0000${property}\u0000${String(item.value ?? '')}`)
   }
 
@@ -83,13 +114,15 @@ function contactFields(contact) {
     const parsed = parsePropertyLine(line)
     if (!parsed || !parsed.name.startsWith('X-')) continue
     if (signatures.has(`${parsed.group}\u0000${parsed.name}\u0000${parsed.value}`)) continue
-    fields.push({
-      vendor: detectVendor(parsed.name),
-      property: parsed.name,
-      value: parsed.value,
-      kind: 'unknown',
-      index,
-    })
+    for (const vendor of vendorsFor(parsed.name)) {
+      fields.push({
+        vendor,
+        property: parsed.name,
+        value: parsed.value,
+        kind: 'unknown',
+        index,
+      })
+    }
   }
 
   for (const listName of MODEL_LISTS) {

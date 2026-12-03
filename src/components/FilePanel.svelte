@@ -1,5 +1,5 @@
 <script>
-  import { onMount, onDestroy } from 'svelte'
+  import { onMount, onDestroy, tick } from 'svelte'
   import { get } from 'svelte/store'
   import Sortable from 'sortablejs'
   import ContactRow from './ContactRow.svelte'
@@ -12,6 +12,7 @@
   import PhoneNormalizeModal from './PhoneNormalizeModal.svelte'
   import FileCheckModal from './FileCheckModal.svelte'
   import ExportCheckModal from './ExportCheckModal.svelte'
+  import { popover, rememberModalTrigger } from './modal.js'
   import {
     requestCloseFile,
     isDirty,
@@ -49,16 +50,18 @@
   let listEl
   let sortable
   let addTargetId = ''
+  let addTargetSelect
+  let selectAllEl
   let batchEditOpen = false
   let uidMenuOpen = false
   let uidMessage = ''
-  let uidMenuBtn
   let lastFileId = file.id
   let groupFilter = ''
   let groupEditOpen = false
   let ungroupedEditOpen = false
   let duplicatesOpen = false
   let duplicateGroupsCount = 0
+  let duplicateScanError = ''
   let removeFieldsOpen = false
   let vendorFieldsOpen = false
   let vendorConvertOpen = false
@@ -70,23 +73,52 @@
   let exportMenuOpen = false
   let selectedExportMenuOpen = false
   let exportCheckPlan = null
+  let panelError = ''
+
+  // Menu items unmount when their menu closes, so remember the stable
+  // trigger button in the same menu wrapper before opening a dialog.
+  function rememberMenuTrigger() {
+    const active = document.activeElement
+    const wrap = active?.closest?.('.menu-wrap')
+    rememberModalTrigger(wrap?.querySelector('button') ?? active)
+  }
 
   function exportFile(version = '3.0') {
+    rememberMenuTrigger()
     exportMenuOpen = false
-    exportOpenFile(file, version, {
-      onDifferences: (plan) => {
-        exportCheckPlan = plan
-      },
-    })
+    panelError = ''
+    let paused = false
+    try {
+      const started = exportOpenFile(file, version, {
+        onDifferences: (plan) => {
+          paused = true
+          exportCheckPlan = plan
+        },
+      })
+      if (!started && !paused) panelError = 'The export could not start.'
+    } catch {
+      panelError = 'The export failed.'
+    }
+    if (!paused) rememberModalTrigger(null)
   }
 
   function exportSelected(version = '3.0') {
+    rememberMenuTrigger()
     selectedExportMenuOpen = false
-    exportSelectedContacts(file, sel, version, {
-      onDifferences: (plan) => {
-        exportCheckPlan = plan
-      },
-    })
+    panelError = ''
+    let paused = false
+    try {
+      const started = exportSelectedContacts(file, sel, version, {
+        onDifferences: (plan) => {
+          paused = true
+          exportCheckPlan = plan
+        },
+      })
+      if (!started && !paused) panelError = 'The selected contacts could not be exported.'
+    } catch {
+      panelError = 'The export failed.'
+    }
+    if (!paused) rememberModalTrigger(null)
   }
 
   function downloadCheckedExport() {
@@ -96,9 +128,16 @@
   }
 
   function openFileCheck() {
+    rememberMenuTrigger()
     uidMenuOpen = false
-    checkData = file.check ?? checkVcardText(serializeVCardFile(file.contacts))
-    checkOpen = true
+    panelError = ''
+    try {
+      checkData = file.check ?? checkVcardText(serializeVCardFile(file.contacts))
+      checkOpen = true
+    } catch {
+      panelError = 'Could not check this file.'
+      rememberModalTrigger(null)
+    }
   }
 
   $: dirty = isDirty(file)
@@ -118,6 +157,7 @@
     ungroupedEditOpen = false
     duplicatesOpen = false
     duplicateGroupsCount = 0
+    duplicateScanError = ''
     removeFieldsOpen = false
     vendorFieldsOpen = false
     vendorConvertOpen = false
@@ -129,6 +169,7 @@
     exportMenuOpen = false
     selectedExportMenuOpen = false
     exportCheckPlan = null
+    panelError = ''
   }
   $: if (
     groupFilter &&
@@ -160,13 +201,6 @@
     }
     document.addEventListener('mousedown', onDocMouseDown)
     return { destroy: () => document.removeEventListener('mousedown', onDocMouseDown) }
-  }
-
-  function onKeydown(e) {
-    if (e.key === 'Escape' && uidMenuOpen) {
-      uidMenuOpen = false
-      uidMenuBtn?.focus()
-    }
   }
 
   function doAddMissingUids() {
@@ -203,6 +237,7 @@
   $: selectedContacts = selectedExport.contacts
   $: selectedFileContacts = file.contacts.filter((c) => sel.has(c.id))
   $: allVisibleSelected = visible.length > 0 && visible.every((c) => sel.has(c.id))
+  $: if (selectAllEl) selectAllEl.indeterminate = !allVisibleSelected && visible.some((c) => sel.has(c.id))
   $: otherFiles = $files.filter((f) => f.id !== file.id)
 
   function toggleSelectAllVisible() {
@@ -219,6 +254,32 @@
     batchCopyToFile(file.id, selectedIds, addTargetId)
     clearSelection(file.id)
     addTargetId = ''
+  }
+
+  function doBatchMove() {
+    if (!addTargetId) return
+    batchMoveToFile(file.id, selectedIds, addTargetId)
+    clearSelection(file.id)
+    addTargetId = ''
+  }
+
+  async function openMovePicker(contactId) {
+    if (otherFiles.length === 0) {
+      panelError = 'Open another file before moving this contact.'
+      return
+    }
+    panelError = ''
+    if (!sel.has(contactId)) {
+      clearSelection(file.id)
+      setManySelected(file.id, [contactId], true)
+    }
+    await tick()
+    addTargetSelect?.focus()
+    try {
+      addTargetSelect?.showPicker?.()
+    } catch {
+      // showPicker is optional and may require a user gesture.
+    }
   }
 
   function applyBatchEdit(fieldKey, value) {
@@ -239,27 +300,32 @@
   }
 
   function openUngroupedGroup() {
+    rememberMenuTrigger()
     uidMenuOpen = false
     ungroupedEditOpen = true
   }
 
   function toggleActionsMenu() {
     if (!uidMenuOpen) {
+      duplicateScanError = ''
       try {
         duplicateGroupsCount = findDuplicateGroups(file.contacts).length
       } catch {
-        duplicateGroupsCount = 0
+        duplicateGroupsCount = null
+        duplicateScanError = 'Could not scan for duplicates.'
       }
     }
     uidMenuOpen = !uidMenuOpen
   }
 
   function openDuplicates() {
+    rememberMenuTrigger()
     uidMenuOpen = false
     duplicatesOpen = true
   }
 
   function openRemoveFields() {
+    rememberMenuTrigger()
     uidMenuOpen = false
     removeFieldsOpen = true
   }
@@ -270,6 +336,7 @@
   }
 
   function openVendorFields() {
+    rememberMenuTrigger()
     uidMenuOpen = false
     vendorFieldsOpen = true
   }
@@ -285,6 +352,7 @@
   }
 
   function openVendorConvert() {
+    rememberMenuTrigger()
     uidMenuOpen = false
     vendorConvertOpen = true
   }
@@ -304,6 +372,7 @@
   }
 
   function openPhoneNormalize() {
+    rememberMenuTrigger()
     uidMenuOpen = false
     phoneNormalizeOpen = true
   }
@@ -351,8 +420,6 @@
   onDestroy(() => sortable?.destroy())
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
 <div class="panel">
   {#if showHeader}
     <div class="file-header">
@@ -382,8 +449,8 @@
   {/if}
 
   <div class="panel-head">
-    <input class="select-all" type="checkbox" checked={allVisibleSelected} on:change={toggleSelectAllVisible} aria-label="Select all visible contacts" />
-    <input class="search" type="search" placeholder="Filter contacts…" bind:value={query} />
+    <input bind:this={selectAllEl} class="select-all" type="checkbox" checked={allVisibleSelected} on:change={toggleSelectAllVisible} aria-label="Select all visible contacts" />
+    <input class="search" type="search" placeholder="Filter contacts…" bind:value={query} aria-label="Filter contacts" />
     <select class="group-filter" bind:value={groupFilter} aria-label="Filter by group">
       <option value="">All groups</option>
       {#each fileGroups as g (g.name)}
@@ -407,7 +474,7 @@
         ▾
       </button>
       {#if exportMenuOpen}
-        <div class="menu" role="menu">
+        <div class="menu" role="menu" use:popover={() => (exportMenuOpen = false)}>
           <button class="menu-item" role="menuitem" on:click={() => exportFile('4.0')}>
             Export as vCard 4.0
           </button>
@@ -420,7 +487,6 @@
 
     <div class="menu-wrap" use:clickOutside>
       <button
-        bind:this={uidMenuBtn}
         class="menu-btn"
         class:active={uidMenuOpen}
         on:click={toggleActionsMenu}
@@ -433,13 +499,18 @@
       </button>
 
       {#if uidMenuOpen}
-        <div class="menu" role="menu">
+        <div class="menu" role="menu" use:popover={() => (uidMenuOpen = false)}>
           <button class="menu-item" role="menuitem" on:click={openFileCheck}>
             Check file…
           </button>
           <button class="menu-item" role="menuitem" on:click={openDuplicates}>
-            Find duplicates ({duplicateGroupsCount} groups)
+            {duplicateGroupsCount === null
+              ? 'Find duplicates (scan failed)'
+              : `Find duplicates (${duplicateGroupsCount} groups)`}
           </button>
+          {#if duplicateScanError}
+            <p class="menu-error" role="alert">{duplicateScanError}</p>
+          {/if}
           <button class="menu-item" role="menuitem" on:click={openRemoveFields}>
             Remove photos or birthdays…
           </button>
@@ -479,6 +550,10 @@
     <div class="uid-message" role="status">{vendorConvertMessage}</div>
   {/if}
 
+  {#if panelError}
+    <div class="panel-error" role="alert">{panelError}</div>
+  {/if}
+
   {#if sel.size > 0}
     <div class="batch-bar">
       <span class="batch-count">{sel.size} selected</span>
@@ -486,13 +561,14 @@
       <button class="batch-btn danger" on:click={doBatchRemove}>Remove</button>
 
       <div class="add-to">
-        <select bind:value={addTargetId} disabled={otherFiles.length === 0}>
-          <option value="" disabled>Add to…</option>
+        <select bind:this={addTargetSelect} bind:value={addTargetId} disabled={otherFiles.length === 0} aria-label="Target file for selected contacts">
+          <option value="" disabled>Choose file…</option>
           {#each otherFiles as f (f.id)}
             <option value={f.id}>{f.name}</option>
           {/each}
         </select>
         <button class="batch-btn" disabled={!addTargetId} on:click={doBatchAdd}>Add</button>
+        <button class="batch-btn" disabled={!addTargetId} on:click={doBatchMove}>Move to…</button>
       </div>
 
       <button class="batch-btn" on:click={() => (batchEditOpen = true)}>Edit field…</button>
@@ -517,7 +593,7 @@
           ▾
         </button>
         {#if selectedExportMenuOpen}
-          <div class="menu" role="menu">
+          <div class="menu" role="menu" use:popover={() => (selectedExportMenuOpen = false)}>
             <button class="menu-item" role="menuitem" on:click={() => exportSelected('4.0')}>
               Export as vCard 4.0
             </button>
@@ -607,7 +683,7 @@
 
   <div class="list" bind:this={listEl} data-file-id={file.id}>
     {#each visible as contact (contact.id)}
-      <ContactRow {contact} fileId={file.id} />
+      <ContactRow {contact} fileId={file.id} on:movetofile={(event) => openMovePicker(event.detail)} />
     {:else}
       <div class="empty">
         {query || groupFilter ? 'No contacts match the current filters.' : 'No contacts.'}
@@ -817,11 +893,26 @@
     background: var(--panel-alt);
   }
 
+  .menu-error {
+    margin: 4px 6px;
+    color: var(--warn);
+    font-size: 11.5px;
+  }
+
   .uid-message {
     padding: 8px 16px;
     background: var(--accent-soft);
     border-bottom: 1px solid var(--border);
     color: var(--text);
+    font-size: 12.5px;
+    flex-shrink: 0;
+  }
+
+  .panel-error {
+    padding: 8px 16px;
+    background: var(--warn-soft);
+    border-bottom: 1px solid var(--border);
+    color: var(--warn);
     font-size: 12.5px;
     flex-shrink: 0;
   }

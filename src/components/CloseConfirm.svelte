@@ -2,23 +2,27 @@
   import { files, pendingClose, cancelClose, confirmClose } from '../lib/file-state.js'
   import { exportOpenFile, downloadExportPlan } from '../lib/export-file.js'
   import ExportCheckModal from './ExportCheckModal.svelte'
+  import { modal } from './modal.js'
 
   let pendingPlan = null
-
-  function onKeydown(e) {
-    if (e.key === 'Escape') cancelClose()
-  }
+  let exportError = ''
 
   function exportFirst() {
+    exportError = ''
     const file = $files.find((f) => f.id === $pendingClose.fileId)
     if (!file) return cancelClose()
     pendingPlan = null
-    const started = exportOpenFile(file, '3.0', {
-      onDifferences: (plan) => {
-        pendingPlan = plan
-      },
-    })
-    if (started) confirmClose()
+    try {
+      const started = exportOpenFile(file, '3.0', {
+        onDifferences: (plan) => {
+          pendingPlan = plan
+        },
+      })
+      if (started) confirmClose()
+      else if (!pendingPlan) exportError = 'The export could not start. The file was not closed.'
+    } catch {
+      exportError = 'The export failed. The file was not closed.'
+    }
   }
 
   function downloadAnyway() {
@@ -29,12 +33,13 @@
   }
 </script>
 
-<svelte:window on:keydown={onKeydown} />
-
-{#if $pendingClose}
-  <div class="backdrop" on:click={(e) => e.target === e.currentTarget && cancelClose()} role="presentation">
+{#if $pendingClose && !pendingPlan}
+  <div class="backdrop" use:modal={cancelClose} on:click={(e) => e.target === e.currentTarget && cancelClose()} role="presentation">
     <div class="dialog" role="dialog" aria-label="Unsaved changes" aria-modal="true" tabindex="-1">
       <p class="msg">File <em>{$pendingClose.fileName}</em> has unsaved changes.</p>
+      {#if exportError}
+        <p class="error" role="alert">{exportError}</p>
+      {/if}
       <div class="actions">
         <button class="ghost" on:click={cancelClose}>Cancel</button>
         <button class="secondary" on:click={confirmClose}>Close without saving</button>
@@ -84,6 +89,13 @@
     font-style: normal;
     font-family: var(--font-mono);
     font-size: 12.5px;
+  }
+
+  .error {
+    margin: 0 0 14px;
+    color: var(--warn);
+    font-size: 12.5px;
+    line-height: 1.45;
   }
 
   .actions {

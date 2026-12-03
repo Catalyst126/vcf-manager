@@ -7,18 +7,27 @@
 // a shared phone only counts when the names also match, and a name-only
 // match is deliberately reported as "weak" so the UI can leave it opt-in.
 
-/** True when a line looks like a UID property (UID: or UID;params:). */
+import { getPropertyName, parsePropertyLine } from './vcard-parser.js'
+
+/** A large name/phone/email bucket is bounded so one shared value cannot make
+ * the duplicate finder do every possible pair. */
+export const MAX_BUCKET_CANDIDATES = 50
+
+export function bucketCandidates(map, key) {
+  const bucket = map?.get(key)
+  return bucket ? bucket.slice(0, MAX_BUCKET_CANDIDATES) : []
+}
+
+/** True when a line is a UID property, including a grouped item1.UID line. */
 function isUidLine(line) {
-  const lower = String(line ?? '').toLowerCase()
-  return lower.startsWith('uid:') || lower.startsWith('uid;')
+  return getPropertyName(line) === 'UID'
 }
 
 /** The contact's raw UID value, or '' when there is none. */
 export function getUid(contact) {
   const line = (contact?.unknownLines ?? []).find(isUidLine)
   if (!line) return ''
-  const idx = line.indexOf(':')
-  return idx === -1 ? '' : line.slice(idx + 1).trim()
+  return parsePropertyLine(line)?.value ?? ''
 }
 
 /** True when the contact carries a UID line. */
@@ -90,13 +99,42 @@ function namesIntersect(a, b) {
   return ''
 }
 
+function namePartsVariants(contact) {
+  const n = contact?.n ?? {}
+  const given = normalizeNameText(n.given)
+  const additional = normalizeNameText(n.additional)
+  const family = normalizeNameText(n.family)
+  const prefix = normalizeNameText(n.prefix)
+  const suffix = normalizeNameText(n.suffix)
+  const out = new Set()
+  const givenFirst = [given, additional, family, prefix, suffix].filter(Boolean).join(' ')
+  const familyFirst = [family, given, additional, prefix, suffix].filter(Boolean).join(' ')
+  if (givenFirst) out.add(givenFirst)
+  if (familyFirst) out.add(familyFirst)
+  return out
+}
+
+function structuredNamesConflict(a, b) {
+  const left = namePartsVariants(a)
+  const right = namePartsVariants(b)
+  if (left.size === 0 || right.size === 0) return false
+  for (const name of left) if (right.has(name)) return false
+  return true
+}
+
+const MIN_PHONE_DIGITS = 7
+
 function phonesIntersect(a, b) {
   const aPhones = phonesOf(a)
   const bPhones = phonesOf(b)
   for (const aPhone of aPhones) {
     for (const bPhone of bPhones) {
+      if (aPhone.length < MIN_PHONE_DIGITS || bPhone.length < MIN_PHONE_DIGITS) continue
       if (aPhone === bPhone) return aPhone
-      if (aPhone.length >= 10 && bPhone.length >= 10 && aPhone.slice(-10) === bPhone.slice(-10)) {
+      // A national number may match an international one by its tail. Two
+      // numbers that both carry a country code must match in full.
+      const oneIsNational = aPhone.length <= 10 || bPhone.length <= 10
+      if (oneIsNational && aPhone.length >= 10 && bPhone.length >= 10 && aPhone.slice(-10) === bPhone.slice(-10)) {
         return aPhone
       }
     }
@@ -120,28 +158,29 @@ export function matchContacts(a, b) {
   const aUid = getUid(a)
   const bUid = getUid(b)
   if (aUid && bUid) {
-    if (aUid.toLowerCase() !== bUid.toLowerCase()) return null
+    if (aUid !== bUid) return null
     return { reason: 'uid', strength: 'strong', detail: aUid }
   }
 
+  const name = namesIntersect(a, b)
   const aEmails = emailsOf(a)
   const bEmails = emailsOf(b)
   for (const email of aEmails) {
-    if (bEmails.has(email)) return { reason: 'email', strength: 'strong', detail: email }
+    if (bEmails.has(email)) {
+      const namesDiffer = nameVariants(a).size > 0 && nameVariants(b).size > 0 && !name
+      return { reason: 'email', strength: namesDiffer ? 'weak' : 'strong', detail: email }
+    }
   }
 
-  const name = namesIntersect(a, b)
   if (name) {
     const phone = phonesIntersect(a, b)
     if (phone) return { reason: 'phone-name', strength: 'strong', detail: phone }
   }
 
-  if (name) {
-    const emailsConflict = aEmails.size > 0 && bEmails.size > 0
-    const phonesConflict = phonesOf(a).size > 0 && phonesOf(b).size > 0
-    if (!emailsConflict && !phonesConflict) {
-      return { reason: 'name', strength: 'weak', detail: name }
-    }
+  const aHasIdentifier = aEmails.size > 0 || phonesOf(a).size > 0
+  const bHasIdentifier = bEmails.size > 0 || phonesOf(b).size > 0
+  if (name && !aHasIdentifier && !bHasIdentifier && !structuredNamesConflict(a, b)) {
+    return { reason: 'name', strength: 'weak', detail: name }
   }
 
   return null
@@ -168,7 +207,7 @@ export function buildContactIndex(contacts) {
     index.order.set(contact, i)
 
     const uid = getUid(contact)
-    if (uid) addTo(index.byUid, uid.toLowerCase(), contact)
+    if (uid) addTo(index.byUid, uid, contact)
 
     for (const email of emailsOf(contact)) addTo(index.byEmail, email, contact)
 
@@ -198,22 +237,22 @@ export function findMatch(contact, index, exclude = null) {
 
   const uid = getUid(contact)
   if (uid) {
-    for (const c of index.byUid.get(uid.toLowerCase()) ?? []) candidates.add(c)
+    for (const c of bucketCandidates(index.byUid, uid)) candidates.add(c)
   }
 
   for (const email of emailsOf(contact)) {
-    for (const c of index.byEmail.get(email) ?? []) candidates.add(c)
+    for (const c of bucketCandidates(index.byEmail, email)) candidates.add(c)
   }
 
   for (const phone of phonesOf(contact)) {
-    for (const c of index.byPhone.get(phone) ?? []) candidates.add(c)
+    for (const c of bucketCandidates(index.byPhone, phone)) candidates.add(c)
     if (phone.length >= 10) {
-      for (const c of index.byPhoneTail.get(phone.slice(-10)) ?? []) candidates.add(c)
+      for (const c of bucketCandidates(index.byPhoneTail, phone.slice(-10))) candidates.add(c)
     }
   }
 
   for (const name of nameVariants(contact)) {
-    for (const c of index.byName.get(name) ?? []) candidates.add(c)
+    for (const c of bucketCandidates(index.byName, name)) candidates.add(c)
   }
 
   let best = null

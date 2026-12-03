@@ -15,6 +15,54 @@ const COUNTRY_BY_ISO = new Map(
 
 const NO_COUNTRY = 'country cannot be determined'
 
+// International access prefixes. Everything not listed here uses `00`.
+const DEFAULT_IDD = '00'
+const IDD_BY_ISO = new Map([['AU', '0011']])
+
+// National significant-number lengths we are sure about. A country missing
+// here still converts national numbers within a generic E.164 range, but is
+// never accepted as the destination of an international access prefix.
+const NATIONAL_LENGTHS = new Map([
+  ['AR', [10, 11]],
+  ['AU', [9, 9]],
+  ['BR', [10, 11]],
+  ['BY', [9, 9]],
+  ['DE', [7, 11]],
+  ['ES', [9, 9]],
+  ['FR', [9, 9]],
+  ['GB', [9, 10]],
+  ['IN', [10, 10]],
+  ['IT', [9, 11]],
+  ['JP', [9, 10]],
+  ['MY', [8, 10]],
+  ['NO', [8, 8]],
+  ['SG', [8, 8]],
+  ['ST', [7, 7]],
+])
+const GENERIC_NATIONAL_LENGTHS = [7, 15]
+
+function inRange(length, range) {
+  return !!range && length >= range[0] && length <= range[1]
+}
+
+/** Country whose calling code is the longest prefix of `digits`, or null. */
+function findCountryByCode(digits) {
+  let match = null
+  for (const country of COUNTRY_CALLING_CODES) {
+    if (!digits.startsWith(country.code)) continue
+    const longer = !match || country.code.length > match.code.length
+    // Shared calling codes (44, 1, 7, ...) are equivalent for the length check;
+    // prefer the entry whose national length is known.
+    const betterKnown =
+      match &&
+      country.code.length === match.code.length &&
+      NATIONAL_LENGTHS.has(country.iso) &&
+      !NATIONAL_LENGTHS.has(match.iso)
+    if (longer || betterKnown) match = country
+  }
+  return match
+}
+
 function skipped(value, reason) {
   return { status: 'skipped', result: value, reason }
 }
@@ -104,7 +152,9 @@ export function normalizePhone(value, options = {}) {
   if (/\p{L}/u.test(core)) return skipped(original, 'contains letters')
   if (countDigits(core) < 6) return skipped(original, 'too few digits')
 
-  const cleaned = removeSeparators(core)
+  // A trunk zero inside brackets after a "+" cannot be dialled.
+  const working = core.trim().startsWith('+') ? core.replace(/\(\s*0+\s*\)/g, '') : core
+  const cleaned = removeSeparators(working)
   let body = cleaned
   let hasPlus = false
   if (body.startsWith('+')) {
@@ -130,11 +180,20 @@ export function normalizePhone(value, options = {}) {
       : { status: 'changed', result, reason: 'cleaned separators' }
   }
 
-  // "00" is the international access prefix in most of the world.
-  if (body.startsWith('00') && body.length > 2) {
+  // International access prefix: strip only the one that belongs to the
+  // selected country, and only when the destination is known and plausible.
+  const idd = defaultCountry ? IDD_BY_ISO.get(defaultCountry.iso) ?? DEFAULT_IDD : DEFAULT_IDD
+  if (body.startsWith(idd) && body.length > idd.length + 3) {
+    const rest = body.slice(idd.length)
+    const destination = findCountryByCode(rest)
+    if (!destination) return skipped(original, NO_COUNTRY)
+    const length = rest.length - destination.code.length
+    if (!inRange(length, NATIONAL_LENGTHS.get(destination.iso))) {
+      return skipped(original, NO_COUNTRY)
+    }
     return {
       status: 'changed',
-      result: prefix + '+' + body.slice(2),
+      result: prefix + '+' + rest,
       reason: 'converted to international',
     }
   }
@@ -142,7 +201,10 @@ export function normalizePhone(value, options = {}) {
   if (!defaultCountry) return skipped(original, NO_COUNTRY)
 
   let national = body
-  if (defaultCountry.code === '1') {
+  const iso = defaultCountry.iso
+  const code = defaultCountry.code
+
+  if (code === '1') {
     // NANP: 10 national digits, or 11 digits that already start with 1.
     if (body.length === 10) national = body
     else if (body.length === 11 && body.startsWith('1')) national = body.slice(1)
@@ -154,16 +216,56 @@ export function normalizePhone(value, options = {}) {
     }
   }
 
-  if (defaultCountry.trunk === null) return skipped(original, NO_COUNTRY)
-  if (defaultCountry.trunk !== '') {
-    if (!body.startsWith(defaultCountry.trunk)) return skipped(original, NO_COUNTRY)
-    national = defaultCountry.keepTrunk ? body : body.slice(defaultCountry.trunk.length)
+  // A trunkless number that already carries its calling code must not get a
+  // second one. Only do this when the remaining digits match a known length.
+  if (defaultCountry.trunk === '' && body.startsWith(code)) {
+    const rest = body.slice(code.length)
+    if (inRange(rest.length, NATIONAL_LENGTHS.get(iso))) {
+      return {
+        status: 'changed',
+        result: prefix + '+' + body,
+        reason: 'converted to international',
+      }
+    }
   }
-  if (national === '') return skipped(original, NO_COUNTRY)
+
+  const nationalRange = NATIONAL_LENGTHS.get(iso) ?? GENERIC_NATIONAL_LENGTHS
+
+  if (iso === 'AR') {
+    if (!body.startsWith('0')) return skipped(original, NO_COUNTRY)
+    national = body.slice(1)
+    // Mobile numbers insert "15" after the area code and need the mobile "9".
+    const mobile = /^(\d{2,4})15(\d{6,8})$/.exec(national)
+    if (mobile) national = `9${mobile[1]}${mobile[2]}`
+  } else if (iso === 'BR') {
+    if (!body.startsWith('0')) return skipped(original, NO_COUNTRY)
+    national = body.slice(1)
+    // 0XX carrier selection leaves a two-digit carrier code before the area.
+    if (national.length === 13 && national.startsWith('2')) national = national.slice(2)
+  } else if (iso === 'BY') {
+    if (!body.startsWith('8')) return skipped(original, NO_COUNTRY)
+    national = body.slice(1)
+    if (national.startsWith('0')) national = national.slice(1)
+  } else if (iso === 'IT') {
+    // Landlines keep the leading zero; mobiles have no trunk zero at all.
+    if (body.startsWith('0')) national = body
+    else if (/^3\d{8,9}$/.test(body)) national = body
+    else return skipped(original, NO_COUNTRY)
+  } else {
+    if (defaultCountry.trunk === null) return skipped(original, NO_COUNTRY)
+    if (defaultCountry.trunk !== '') {
+      if (!body.startsWith(defaultCountry.trunk)) return skipped(original, NO_COUNTRY)
+      national = defaultCountry.keepTrunk ? body : body.slice(defaultCountry.trunk.length)
+    }
+  }
+
+  if (national === '' || !inRange(national.length, nationalRange)) {
+    return skipped(original, NO_COUNTRY)
+  }
 
   return {
     status: 'changed',
-    result: prefix + '+' + defaultCountry.code + national,
+    result: prefix + '+' + code + national,
     reason: 'converted to international',
   }
 }

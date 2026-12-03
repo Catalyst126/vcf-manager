@@ -16,7 +16,7 @@ import {
   removePropertyParameter,
   setPropertyValue,
 } from './vcard-parser.js'
-import { getBirthday } from './media-fields.js'
+import { getBirthday, isValidBirthdayValue } from './media-fields.js'
 import { formatAnniversaryLine } from './vcard-writer.js'
 import { GROUP_PREFIX_ENTRY, normalizeVendorPropertyName, scanVendorFields } from './vendor-fields.js'
 
@@ -57,6 +57,9 @@ const SKIP_NO_EQUIVALENT = 'built-in label has no standard equivalent'
 const SKIP_TYPE_SET = 'TYPE already set'
 const SKIP_NO_FORM = 'no accepted form'
 const SKIP_TARGET_SET = 'target already set'
+const SKIP_NEEDS40 = 'needs vCard 4.0'
+const SKIP_MULTIPLE = 'more than one anniversary date'
+const SKIP_BDAY_CONFLICT = 'another BDAY is already set'
 
 function emptyCounts() {
   return { labels: 0, 'birthday-year': 0, anniversary: 0 }
@@ -146,6 +149,28 @@ function birthdayYear(raw) {
   match = /^(\d{4})(\d{2})(\d{2})$/.exec(text)
   if (match) return match[1]
   return ''
+}
+
+/** True for the Apple 1604 placeholder BDAY line. */
+function isPlaceholderBirthday(line) {
+  if (getPropertyName(line) !== 'BDAY') return false
+  const omitYear = parsePropertyParameters(line).find(
+    (parameter) => parameter.name === OMIT_YEAR_PARAMETER
+  )
+  return !!omitYear && omitYear.value.trim() === OMIT_YEAR_VALUE
+}
+
+/** True when the card already has a real birthday that is not the 1604 placeholder. */
+function hasRealBirthday(lines) {
+  for (const line of lines) {
+    if (typeof line !== 'string' || getPropertyName(line) !== 'BDAY') continue
+    if (isPlaceholderBirthday(line)) continue
+    if (parsePropertyParameters(line).some((parameter) => parameter.name === OMIT_YEAR_PARAMETER)) continue
+    const raw = parseBirthdayLine(line)
+    const year = birthdayYear(raw)
+    if (year && year !== OMIT_YEAR_VALUE && isValidBirthdayValue(raw)) return true
+  }
+  return false
 }
 
 function isAnniversaryLabel(value) {
@@ -241,28 +266,35 @@ function analyzeContact(contact, rules, removeOriginals) {
   if (rules.has('birthday-year')) {
     const lines = Array.isArray(next.unknownLines) ? next.unknownLines : []
     if (lines.length > 0) {
-      let linesChanged = false
-      const mapped = lines.map((line) => {
-        if (typeof line !== 'string' || getPropertyName(line) !== 'BDAY') return line
-        const omitYear = parsePropertyParameters(line).find(
-          (parameter) => parameter.name === OMIT_YEAR_PARAMETER
-        )
-        if (!omitYear || omitYear.value.trim() !== OMIT_YEAR_VALUE) return line
-        const raw = parseBirthdayLine(line)
-        if (birthdayYear(raw) !== OMIT_YEAR_VALUE) return line
-        const info = getBirthday({ unknownLines: [line] })
-        if (info.kind !== 'noyear') {
-          skip('birthday-year', SKIP_NO_FORM, line)
-          return line
-        }
-        let converted = setPropertyValue(line, info.canonical)
-        if (removeOriginals) converted = removePropertyParameter(converted, OMIT_YEAR_PARAMETER)
-        if (converted === line) return line
-        linesChanged = true
-        change('birthday-year', line, converted)
-        return converted
-      })
-      if (linesChanged) setField('unknownLines', mapped)
+      if (hasRealBirthday(lines)) {
+        // A real birthday wins; the 1604 placeholder must not survive beside it.
+        const kept = lines.filter((line) => {
+          if (!isPlaceholderBirthday(line)) return true
+          skip('birthday-year', SKIP_BDAY_CONFLICT, line)
+          return false
+        })
+        if (kept.length !== lines.length) setField('unknownLines', kept)
+      } else {
+        let linesChanged = false
+        const mapped = lines.map((line) => {
+          if (typeof line !== 'string' || getPropertyName(line) !== 'BDAY') return line
+          if (!isPlaceholderBirthday(line)) return line
+          const raw = parseBirthdayLine(line)
+          if (birthdayYear(raw) !== OMIT_YEAR_VALUE) return line
+          const info = getBirthday({ unknownLines: [line] })
+          if (info.kind !== 'noyear') {
+            skip('birthday-year', SKIP_NO_FORM, line)
+            return line
+          }
+          let converted = setPropertyValue(line, info.canonical)
+          if (removeOriginals) converted = removePropertyParameter(converted, OMIT_YEAR_PARAMETER)
+          if (converted === line) return line
+          linesChanged = true
+          change('birthday-year', line, converted)
+          return converted
+        })
+        if (linesChanged) setField('unknownLines', mapped)
+      }
     }
   }
 
@@ -270,51 +302,83 @@ function analyzeContact(contact, rules, removeOriginals) {
   if (rules.has('anniversary')) {
     const { custom, candidates } = anniversaryCandidates(next)
     if (candidates.length > 0) {
-      const existing = anniversaryValues(next)
-      const removeIndexes = new Set()
-      const added = []
+      if (next.sourceVersion !== '4.0') {
+        // ANNIVERSARY is a vCard 4.0 property; never write it into a 2.1/3.0 card.
+        for (const candidate of candidates) {
+          skip('anniversary', SKIP_NEEDS40, candidate.value)
+        }
+      } else {
+        const existing = anniversaryValues(next)
+          .map((value) => value.trim())
+          .filter(Boolean)
+        const removeIndexes = new Set()
+        const added = []
+        const valid = []
 
-      for (const candidate of candidates) {
-        // Already converted in an earlier run: the standard field holds the
-        // same value, so there is nothing to report and nothing to change.
-        if (existing.includes(candidate.value)) continue
-        if (existing.length > 0) {
-          skip('anniversary', SKIP_TARGET_SET, candidate.value)
-          continue
+        for (const candidate of candidates) {
+          if (!candidate.value || !isValidBirthdayValue(candidate.value)) {
+            skip('anniversary', SKIP_NO_FORM, candidate.value)
+            continue
+          }
+          valid.push(candidate)
         }
-        if (!candidate.value) {
-          skip('anniversary', SKIP_NO_FORM, '')
-          continue
-        }
-        existing.push(candidate.value)
-        added.push(candidate.value)
-        change(
-          'anniversary',
-          `X-ABDATE: ${candidate.value}`,
-          `ANNIVERSARY: ${candidate.value}`
-        )
-        if (removeOriginals) {
-          removeIndexes.add(candidate.index)
-          for (let index = 0; index < custom.length; index++) {
-            const sibling = custom[index]
-            if (!sibling || typeof sibling !== 'object') continue
-            if ((sibling.group ?? '') !== candidate.group) continue
-            if (normalizeVendorPropertyName(sibling.key) !== 'X-ABLABEL') continue
-            if (!isAnniversaryLabel(sibling.value)) continue
-            removeIndexes.add(index)
+
+        const distinct = [...new Set(valid.map((candidate) => candidate.value))]
+        if (distinct.length > 1) {
+          for (const candidate of valid) skip('anniversary', SKIP_MULTIPLE, candidate.value)
+        } else {
+          for (const candidate of valid) {
+            // Already converted in an earlier run: the standard field holds the
+            // same value, so remove the vendor copy in remove mode and stop.
+            if (existing.includes(candidate.value)) {
+              if (removeOriginals) removeIndexes.add(candidate.index)
+              if (removeOriginals) {
+                for (let index = 0; index < custom.length; index++) {
+                  const sibling = custom[index]
+                  if (!sibling || typeof sibling !== 'object') continue
+                  if ((sibling.group ?? '') !== candidate.group) continue
+                  if (normalizeVendorPropertyName(sibling.key) !== 'X-ABLABEL') continue
+                  if (!isAnniversaryLabel(sibling.value)) continue
+                  removeIndexes.add(index)
+                }
+              }
+              continue
+            }
+            if (existing.length > 0) {
+              skip('anniversary', SKIP_TARGET_SET, candidate.value)
+              continue
+            }
+            existing.push(candidate.value)
+            added.push(candidate.value)
+            change(
+              'anniversary',
+              `X-ABDATE: ${candidate.value}`,
+              `ANNIVERSARY: ${candidate.value}`
+            )
+            if (removeOriginals) {
+              removeIndexes.add(candidate.index)
+              for (let index = 0; index < custom.length; index++) {
+                const sibling = custom[index]
+                if (!sibling || typeof sibling !== 'object') continue
+                if ((sibling.group ?? '') !== candidate.group) continue
+                if (normalizeVendorPropertyName(sibling.key) !== 'X-ABLABEL') continue
+                if (!isAnniversaryLabel(sibling.value)) continue
+                removeIndexes.add(index)
+              }
+            }
           }
         }
-      }
 
-      if (added.length > 0) {
-        const lines = Array.isArray(next.unknownLines) ? next.unknownLines : []
-        setField('unknownLines', [...lines, ...added.map((value) => formatAnniversaryLine(value))])
-      }
-      if (removeIndexes.size > 0) {
-        setField(
-          'custom',
-          custom.filter((_, index) => !removeIndexes.has(index))
-        )
+        if (added.length > 0) {
+          const lines = Array.isArray(next.unknownLines) ? next.unknownLines : []
+          setField('unknownLines', [...lines, ...added.map((value) => formatAnniversaryLine(value))])
+        }
+        if (removeIndexes.size > 0) {
+          setField(
+            'custom',
+            custom.filter((_, index) => !removeIndexes.has(index))
+          )
+        }
       }
     }
   }

@@ -12,6 +12,8 @@ import { getPropertyName, parsePhotoLine, parsePropertyLine, stripPropertyGroup 
 
 const CRLF = '\r\n'
 const FOLD_WIDTH = 75 // octets per physical line, including the leading space
+// A photo over 10 MB decoded (about 14 MB base64) is not rewritten.
+const MAX_WRITE_PHOTO_CHARS = Math.ceil((10 * 1024 * 1024) / 3) * 4
 // of a continuation line. Code points are never split, so a multi-byte UTF-8
 // character always stays in one chunk.
 
@@ -266,6 +268,9 @@ function convertPhotoLine(line, version, sourceVersion) {
   const group = photoGroup(line)
   const value = String(parsed.value ?? '')
   const base64Value = value.replace(/\s+/g, '')
+  if (base64Value.length > MAX_WRITE_PHOTO_CHARS || value.length > MAX_WRITE_PHOTO_CHARS * 2) {
+    return null
+  }
 
   if (version === '4.0') {
     if (parsed.encoding === 'quoted-printable') {

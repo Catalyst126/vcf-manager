@@ -12,7 +12,18 @@
   // values, so closing a file falls back safely without a reactive cycle.
   $: fileA = $files.find((f) => f.id === aId) ?? $files[0] ?? null
   $: fileB = $files.find((f) => f.id === bId && f.id !== fileA?.id) ?? $files.find((f) => f.id !== fileA?.id) ?? null
-  $: comparison = fileA && fileB && fileA.id !== fileB.id ? compareTwoFiles(fileA, fileB) : null
+  $: comparisonScan = safeCompareTwoFiles(fileA, fileB)
+  $: comparison = comparisonScan.result
+  $: compareError = comparisonScan.error
+
+  function safeCompareTwoFiles(a, b) {
+    if (!a || !b || a.id === b.id) return { result: null, error: '' }
+    try {
+      return { result: compareTwoFiles(a, b), error: '' }
+    } catch {
+      return { result: null, error: 'Could not compare these files.' }
+    }
+  }
 
   $: pairRows = comparison
     ? comparison.pairs.map((pair) => ({ ...pair, diffCount: countDiffs(pair.a, pair.b) }))
@@ -101,7 +112,9 @@
     </label>
   </div>
 
-  {#if !comparison}
+  {#if compareError}
+    <p class="hint error" role="alert">{compareError}</p>
+  {:else if !comparison}
     <p class="hint">Open two different files to compare their contacts.</p>
   {:else}
     <p class="summary">
@@ -265,6 +278,10 @@
     margin: 0;
     font-size: 12px;
     color: var(--text-faint);
+  }
+
+  .error {
+    color: var(--warn);
   }
 
   .filter {

@@ -17,6 +17,10 @@ import { formatBirthdayLine, formatPhotoLine } from './vcard-writer.js'
 export const MAX_DISPLAY_PHOTO_BYTES = 5 * 1024 * 1024
 /** Largest file accepted by the editor's photo input. */
 export const MAX_UPLOAD_PHOTO_BYTES = 10 * 1024 * 1024
+/** Read and write use the same size cap so a stored photo can be shown. */
+export const MAX_PHOTO_BYTES = MAX_UPLOAD_PHOTO_BYTES
+/** Largest image, in pixels, that may be decoded for a preview. */
+export const MAX_PHOTO_PIXELS = 40_000_000
 
 const NO_YEAR_INPUT_YEAR = '2000'
 const BASE64 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/'
@@ -74,6 +78,34 @@ function birthdayDate(year, month, day) {
   }
 }
 
+function birthdayYearMonth(year, month) {
+  const canonical = `${String(year).padStart(4, '0')}-${pad2(month)}`
+  return {
+    kind: 'date',
+    raw: canonical,
+    canonical,
+    dateValue: '',
+    year,
+    month,
+    day: null,
+    display: canonical,
+  }
+}
+
+function birthdayYearOnly(year) {
+  const canonical = String(year).padStart(4, '0')
+  return {
+    kind: 'date',
+    raw: canonical,
+    canonical,
+    dateValue: '',
+    year,
+    month: null,
+    day: null,
+    display: canonical,
+  }
+}
+
 function birthdayNoYear(month, day) {
   const canonical = `--${pad2(month)}-${pad2(day)}`
   return {
@@ -127,6 +159,18 @@ function parseBirthdayValue(value) {
     return birthdayNoYear(month, day)
   }
 
+  // RFC 6350 allows reduced date-and-or-time values.
+  match = text.match(/^(\d{4})-(\d{2})$/)
+  if (match) {
+    const year = Number(match[1])
+    const month = Number(match[2])
+    if (month < 1 || month > 12) return birthdayUnusual(text)
+    return birthdayYearMonth(year, month)
+  }
+
+  match = text.match(/^(\d{4})$/)
+  if (match) return birthdayYearOnly(Number(match[1]))
+
   return birthdayUnusual(text)
 }
 
@@ -140,18 +184,20 @@ export function getBirthday(contact) {
   return birthdayNone()
 }
 
-/** True for a real YYYY-MM-DD or --MM-DD birthday value. */
+/** True for a real YYYY-MM-DD, YYYY-MM, YYYY or --MM-DD birthday value. */
 export function isValidBirthdayValue(value) {
   const info = parseBirthdayValue(value)
   return info.kind === 'date' || info.kind === 'noyear'
 }
 
-/** Turn a date-input value into the value written to BDAY. An empty or
- * malformed input returns ''. */
+/** Turn a date-input value into the value written to BDAY. An empty,
+ * malformed or impossible input returns ''. */
 export function birthdayValueFromInput(dateValue, noYear) {
   const text = String(dateValue ?? '')
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(text)) return ''
-  return noYear ? `--${text.slice(5)}` : text
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(text)
+  if (!match) return ''
+  if (!isRealDate(Number(match[1]), Number(match[2]), Number(match[3]))) return ''
+  return noYear ? `--${match[2]}-${match[3]}` : text
 }
 
 /** Replace every BDAY line with one canonical line. Invalid input leaves the
@@ -228,19 +274,19 @@ function base64ToBytes(text) {
 function photoBytesFromBase64(text) {
   if (typeof text !== 'string') return null
   // Reject clearly oversized input before copying or decoding it.
-  if (text.length > MAX_DISPLAY_PHOTO_BYTES * 2) return null
+  if (text.length > MAX_PHOTO_BYTES * 2) return null
   const clean = text.replace(/\s+/g, '')
-  const maxBase64 = Math.ceil(MAX_DISPLAY_PHOTO_BYTES / 3) * 4
+  const maxBase64 = Math.ceil(MAX_PHOTO_BYTES / 3) * 4
   if (!clean || clean.length > maxBase64) return null
   return base64ToBytes(clean)
 }
 
 /** JPEG/PNG/GIF/WebP detection from the decoded bytes. SVG and everything
- * else returns ''. */
+ * else returns ''. A JPEG needs at least one byte after the signature. */
 export function detectImageType(value) {
   const bytes = toBytes(value)
   if (!bytes) return ''
-  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'JPEG'
+  if (bytes.length >= 4 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'JPEG'
   if (
     bytes.length >= 8 &&
     bytes[0] === 0x89 &&
@@ -266,6 +312,96 @@ export function detectImageType(value) {
     return 'WebP'
   }
   return ''
+}
+
+function jpegDimensions(bytes) {
+  let offset = 2
+  while (offset + 3 < bytes.length) {
+    if (bytes[offset] !== 0xff) {
+      offset++
+      continue
+    }
+    let marker = bytes[offset + 1]
+    while (marker === 0xff) {
+      offset++
+      marker = bytes[offset + 1]
+    }
+    offset += 2
+    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+      continue
+    }
+    if (offset + 1 >= bytes.length) return null
+    const length = (bytes[offset] << 8) | bytes[offset + 1]
+    const isSof =
+      marker >= 0xc0 &&
+      marker <= 0xcf &&
+      marker !== 0xc4 &&
+      marker !== 0xc8 &&
+      marker !== 0xcc
+    if (isSof) {
+      if (offset + 6 >= bytes.length) return null
+      const height = (bytes[offset + 3] << 8) | bytes[offset + 4]
+      const width = (bytes[offset + 5] << 8) | bytes[offset + 6]
+      return width > 0 && height > 0 ? { width, height } : null
+    }
+    if (length < 2) return null
+    offset += length
+  }
+  return null
+}
+
+function webpDimensions(bytes) {
+  const size = bytes[4] | (bytes[5] << 8) | (bytes[6] << 16) | (bytes[7] << 24)
+  if (size < 4 || size + 8 > bytes.length) return null
+  const chunk = String.fromCharCode(...bytes.subarray(12, 16))
+  if (chunk === 'VP8X') {
+    if (bytes.length < 30) return null
+    const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16))
+    const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16))
+    return { width, height }
+  }
+  if (chunk === 'VP8L') {
+    if (bytes.length < 25) return null
+    const width = 1 + (bytes[21] | ((bytes[22] & 0x3f) << 8))
+    const height = 1 + ((bytes[22] >> 6) | (bytes[23] << 2) | ((bytes[24] & 0x0f) << 10))
+    return { width, height }
+  }
+  if (chunk === 'VP8 ') {
+    if (bytes.length < 30) return null
+    if (bytes[23] !== 0x9d || bytes[24] !== 0x01 || bytes[25] !== 0x2a) return null
+    const width = (bytes[26] | (bytes[27] << 8)) & 0x3fff
+    const height = (bytes[28] | (bytes[29] << 8)) & 0x3fff
+    return { width, height }
+  }
+  return null
+}
+
+/** Width and height from a PNG/JPEG/GIF/WebP header, or null when the
+ * structure is not recognised. */
+export function getImageDimensions(value) {
+  const bytes = toBytes(value)
+  if (!bytes) return null
+  const type = detectImageType(bytes)
+  if (type === 'PNG') {
+    if (bytes.length < 24) return null
+    if (String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') return null
+    const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0
+    const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0
+    return width > 0 && height > 0 ? { width, height } : null
+  }
+  if (type === 'GIF') {
+    if (bytes.length < 10) return null
+    const width = bytes[6] | (bytes[7] << 8)
+    const height = bytes[8] | (bytes[9] << 8)
+    return width > 0 && height > 0 ? { width, height } : null
+  }
+  if (type === 'WebP') return webpDimensions(bytes)
+  if (type === 'JPEG') return jpegDimensions(bytes)
+  return null
+}
+
+function withinPixelCap(dimensions) {
+  return !dimensions || dimensions.width * dimensions.height <= MAX_PHOTO_PIXELS
 }
 
 /** The editor's photo input accepts JPEG, PNG and WebP only. */
@@ -319,42 +455,63 @@ function photoEmbedded(raw, bytes, type) {
   })
 }
 
-/** Read the first PHOTO line on a contact. Links are never fetched. Embedded
- * data is decoded and accepted only when its magic bytes are JPEG/PNG/GIF/
- * WebP and it is at most 5 MB. */
+/** Read the first usable PHOTO line on a contact. Links are never fetched.
+ * Embedded data is decoded and accepted only when its structure is clear,
+ * it is at most MAX_PHOTO_BYTES, and it is under the pixel cap. Invalid lines
+ * are skipped so a later valid PHOTO can still be shown. */
 export function getPhotoInfo(contact) {
+  let sawInvalid = false
   for (const line of unknownLinesOf(contact)) {
     if (typeof line !== 'string' || !isPhotoLine(line)) continue
     const parsed = parsePhotoLine(line)
-    if (!parsed) return photoInvalid(line)
+    if (!parsed) {
+      sawInvalid = true
+      continue
+    }
 
     const value = parsed.value
-    if (parsed.valueType === 'uri' || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) {
+    const isDataUri = value.slice(0, 5).toLowerCase() === 'data:'
+    if (!isDataUri && (parsed.valueType === 'uri' || /^[a-z][a-z0-9+.-]*:\/\//i.test(value))) {
       return photoLink(line)
     }
 
     let base64 = value
-    let isDataUri = false
-    if (value.slice(0, 5).toLowerCase() === 'data:') {
-      isDataUri = true
+    if (isDataUri) {
       const comma = value.indexOf(',')
-      if (comma === -1) return photoInvalid(line)
+      if (comma === -1) {
+        sawInvalid = true
+        continue
+      }
       const meta = value.slice(5, comma).toLowerCase()
-      if (!meta.includes(';base64')) return photoInvalid(line)
+      if (!meta.includes(';base64')) {
+        sawInvalid = true
+        continue
+      }
       base64 = value.slice(comma + 1)
     }
 
     if (!isDataUri && parsed.encoding && parsed.encoding !== 'b' && parsed.encoding !== 'base64') {
-      return photoInvalid(line)
+      sawInvalid = true
+      continue
     }
 
     const bytes = photoBytesFromBase64(base64)
-    if (!bytes || bytes.length === 0 || bytes.length > MAX_DISPLAY_PHOTO_BYTES) return photoInvalid(line)
+    if (!bytes || bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) {
+      sawInvalid = true
+      continue
+    }
     const type = detectImageType(bytes)
-    if (!type) return photoInvalid(line)
+    if (!type) {
+      sawInvalid = true
+      continue
+    }
+    if (!withinPixelCap(getImageDimensions(bytes))) {
+      sawInvalid = true
+      continue
+    }
     return photoEmbedded(line, bytes, type)
   }
-  return photoResult('none', '')
+  return sawInvalid ? photoInvalid('') : photoResult('none', '')
 }
 
 /** Replace every PHOTO line with one JPEG line. Non-JPEG or empty bytes leave
@@ -362,7 +519,9 @@ export function getPhotoInfo(contact) {
 export function setPhoto(contact, jpegBytes) {
   if (!contact || typeof contact !== 'object') return contact ?? null
   const bytes = toBytes(jpegBytes)
-  if (!bytes || bytes.length === 0 || detectImageType(bytes) !== 'JPEG') return contact
+  if (!bytes || bytes.length === 0 || bytes.length > MAX_PHOTO_BYTES) return contact
+  if (detectImageType(bytes) !== 'JPEG') return contact
+  if (!withinPixelCap(getImageDimensions(bytes))) return contact
   const unknownLines = unknownLinesOf(contact).filter((line) => !isPhotoLine(line))
   unknownLines.push(formatPhotoLine(bytesToBase64(bytes)))
   return { ...contact, unknownLines }

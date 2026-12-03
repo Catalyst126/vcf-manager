@@ -5,18 +5,27 @@
   import CompareModal from './CompareModal.svelte'
 
   let fileInput
+  let settingsBtn
   let settingsOpen = false
   let compareOpen = false
   let historyMessage = ''
   let historyMessageTimer
+  let loadError = ''
 
   $: if ($files.length < 2 && compareOpen) compareOpen = false
 
   async function onPick(e) {
-    if (e.target.files?.length) {
-      await loadFiles(e.target.files)
+    const input = e.target
+    loadError = ''
+    try {
+      if (input.files?.length) {
+        await loadFiles(input.files)
+      }
+    } catch {
+      loadError = 'Could not open the file. It may be unreadable or too large.'
+    } finally {
+      input.value = ''
     }
-    e.target.value = ''
   }
 
   function showHistoryMessage(text) {
@@ -69,35 +78,38 @@
 
   <div class="chips">
     {#each $files as f (f.id)}
-      <button
-        class="chip"
-        class:active={$layoutMode === 'tabs' && f.id === $activeFileId}
-        on:click={() => setActiveFile(f.id)}
-        title={f.name}
-      >
-        <span class="chip-name">{f.name}</span>
-        {#if $dirtyFiles.has(f.id)}
-          <span class="dirty-dot" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span>
-        {/if}
-        <span class="chip-count">{f.contacts.length}</span>
-        <span
-          class="chip-close"
-          role="button"
-          tabindex="0"
-          on:click|stopPropagation={() => requestCloseFile(f.id)}
-          on:keydown|stopPropagation={(e) => e.key === 'Enter' && requestCloseFile(f.id)}
-          aria-label={`Close ${f.name}`}
+      <div class="chip" class:active={$layoutMode === 'tabs' && f.id === $activeFileId}>
+        <button
+          class="chip-main"
+          on:click={() => setActiveFile(f.id)}
+          title={f.name}
+          aria-current={$layoutMode === 'tabs' && f.id === $activeFileId ? 'page' : undefined}
         >
-          ×
-        </span>
-      </button>
+          <span class="chip-name">{f.name}</span>
+          {#if $dirtyFiles.has(f.id)}
+            <span class="dirty-dot" title="Unsaved changes" role="img" aria-label="Unsaved changes"></span>
+          {/if}
+          <span class="chip-count">{f.contacts.length}</span>
+        </button>
+        <button class="chip-close" on:click={() => requestCloseFile(f.id)} aria-label={`Close ${f.name}`}>×</button>
+      </div>
     {/each}
   </div>
 
   {#if $files.length > 1}
     <div class="layout-toggle" role="group" aria-label="Panel layout">
-      <button class:active={$layoutMode === 'tabs'} on:click={() => layoutMode.set('tabs')}>Tabs</button>
-      <button class:active={$layoutMode === 'sideBySide'} on:click={() => layoutMode.set('sideBySide')}>
+      <button
+        class:active={$layoutMode === 'tabs'}
+        aria-pressed={$layoutMode === 'tabs'}
+        on:click={() => layoutMode.set('tabs')}
+      >
+        Tabs
+      </button>
+      <button
+        class:active={$layoutMode === 'sideBySide'}
+        aria-pressed={$layoutMode === 'sideBySide'}
+        on:click={() => layoutMode.set('sideBySide')}
+      >
         Side-by-side
       </button>
     </div>
@@ -149,12 +161,17 @@
     <span class="history-message" role="status">{historyMessage}</span>
   {/if}
 
+  {#if loadError}
+    <span class="load-error" role="alert">{loadError}</span>
+  {/if}
+
   <div class="settings-anchor">
     <button
       class="icon-btn"
       class:active={settingsOpen}
       on:click={() => (settingsOpen = !settingsOpen)}
       aria-label="Settings"
+      aria-haspopup="dialog"
       aria-expanded={settingsOpen}
     >
       ⚙
@@ -221,6 +238,18 @@
     background: var(--accent-soft);
   }
 
+  .chip-main {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    background: none;
+    border: none;
+    color: inherit;
+    padding: 0;
+    text-align: left;
+  }
+
   .chip-name {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -244,6 +273,8 @@
   }
 
   .chip-close {
+    background: none;
+    border: none;
     color: var(--text-faint);
     padding: 0 2px;
     border-radius: 3px;
@@ -378,6 +409,16 @@
     font-size: 12px;
     color: var(--text-muted);
     background: var(--accent-soft);
+    border-radius: var(--radius);
+    padding: 6px 10px;
+  }
+
+  .load-error {
+    flex-shrink: 0;
+    max-width: 260px;
+    font-size: 12px;
+    color: var(--warn);
+    background: var(--warn-soft);
     border-radius: var(--radius);
     padding: 6px 10px;
   }
