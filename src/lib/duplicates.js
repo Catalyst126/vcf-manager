@@ -15,6 +15,7 @@ import {
   buildContactIndex,
   emailsOf,
   getUid,
+  getUidLine,
   matchContacts,
   nameVariants,
   normalizeEmail,
@@ -39,6 +40,7 @@ const SINGLE_FIELDS = [
   { field: 'note', label: 'Note' },
   { field: 'bday', label: 'Birthday' },
   { field: 'photo', label: 'Photo' },
+  { field: 'uid', label: 'UID' },
 ]
 
 function asArray(value) {
@@ -88,7 +90,11 @@ function addressIsFilled(adr) {
 }
 
 function addressIdentityKey(adr) {
-  return `${normalizeText(adr?.type).toLowerCase()}|${addressParts(adr).join('|')}`
+  return JSON.stringify([...fieldTypeAndLabel(adr), ...addressParts(adr)])
+}
+
+function fieldTypeAndLabel(item) {
+  return [normalizeText(item?.type).toLowerCase(), String(item?.label ?? '').trim()]
 }
 
 /** Count the fields that carry contact data. Used only to pick a sensible
@@ -120,6 +126,12 @@ export function countFilledFields(contact) {
   return count
 }
 
+function compareContactIds(a, b) {
+  const aId = String(a?.id ?? '')
+  const bId = String(b?.id ?? '')
+  return aId < bId ? -1 : aId > bId ? 1 : 0
+}
+
 function comparePrimaryCandidates(a, b, scoreA, scoreB) {
   if (scoreA !== scoreB) return scoreB - scoreA
   const aUid = getUid(a)
@@ -127,9 +139,7 @@ function comparePrimaryCandidates(a, b, scoreA, scoreB) {
   if (aUid && !bUid) return -1
   if (bUid && !aUid) return 1
   if (aUid !== bUid) return aUid < bUid ? -1 : 1
-  const aId = String(a?.id ?? '')
-  const bId = String(b?.id ?? '')
-  return aId < bId ? -1 : aId > bId ? 1 : 0
+  return compareContactIds(a, b)
 }
 
 /** The contact with the most filled fields. Ties prefer a UID, then the
@@ -149,35 +159,19 @@ export function defaultPrimaryId(contacts) {
 }
 
 function telIdentityKey(item) {
-  return `${normalizeText(item?.type).toLowerCase()}|${normalizePhone(item?.value)}`
+  return JSON.stringify([...fieldTypeAndLabel(item), normalizePhone(item?.value)])
 }
 
 function emailIdentityKey(item) {
-  return `${normalizeText(item?.type).toLowerCase()}|${normalizeEmail(item?.value)}`
+  return JSON.stringify([...fieldTypeAndLabel(item), normalizeEmail(item?.value)])
 }
 
 function urlIdentityKey(item) {
-  return `${normalizeText(item?.type).toLowerCase()}|${normalizeText(item?.value)}`
+  return JSON.stringify([...fieldTypeAndLabel(item), normalizeText(item?.value)])
 }
 
 function customIdentityKey(item) {
   return `${normalizeText(item?.key).toUpperCase()}|${normalizeText(item?.value)}`
-}
-
-function telUnionKey(item) {
-  return telIdentityKey(item)
-}
-
-function emailUnionKey(item) {
-  return emailIdentityKey(item)
-}
-
-function urlUnionKey(item) {
-  return urlIdentityKey(item)
-}
-
-function adrUnionKey(item) {
-  return addressIdentityKey(item)
 }
 
 function customUnionKey(item) {
@@ -315,17 +309,15 @@ export function findDuplicateGroups(contacts, options = {}) {
   const matchNameOnly = Boolean(options?.matchNameOnly)
   const seenIds = new Set()
   const duplicateIds = new Set()
-  const input = []
-  for (const contact of asArray(contacts)) {
-    if (!contact || typeof contact !== 'object') continue
-    if (typeof contact.id !== 'string' || !contact.id || isBlankContact(contact)) continue
+  const candidates = asArray(contacts).filter((contact) => typeof contact?.id === 'string' && contact.id)
+  for (const contact of candidates) {
     if (seenIds.has(contact.id)) {
       duplicateIds.add(contact.id)
       continue
     }
     seenIds.add(contact.id)
-    input.push(contact)
   }
+  const input = candidates.filter((contact) => !duplicateIds.has(contact.id) && !isBlankContact(contact))
   if (input.length < 2) return Object.assign([], { duplicateIds: [...duplicateIds] })
 
   const index = buildContactIndex(input)
@@ -415,6 +407,7 @@ function singleFieldValue(contact, field) {
   if (field === 'n') return namePartsOf(c)
   if (field === 'bday') return linesFor(c, 'BDAY')
   if (field === 'photo') return linesFor(c, 'PHOTO')
+  if (field === 'uid') return getUid(c)
   return String(c[field] ?? '')
 }
 
@@ -425,6 +418,7 @@ function isEmptyFieldValue(field, value) {
 }
 
 function fieldValuesEqual(field, a, b) {
+  if (field === 'uid') return a === b
   if (field === 'n') return NAME_PARTS.every((part) => normalizeText(a?.[part]) === normalizeText(b?.[part]))
   if (field === 'bday' || field === 'photo') return JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
   return normalizeText(a) === normalizeText(b)
@@ -455,12 +449,13 @@ function displayFieldValue(field, value) {
 
 /** One descriptor per single-value conflict. Empty values are not options;
  * the default is the primary value when it is non-empty, otherwise the first
- * non-empty value in file order. */
+ * non-empty value by contact ID. */
 export function findMergeConflicts(groupContacts, primaryId) {
   const contacts = asArray(groupContacts).filter((contact) => contact && typeof contact === 'object')
   if (contacts.length < 2) return []
 
   const primary = contacts.find((contact) => contact.id === primaryId) ?? contacts[0]
+  contacts.sort(compareContactIds)
   const conflicts = []
 
   for (const { field, label } of SINGLE_FIELDS) {
@@ -491,7 +486,7 @@ export function findMergeConflicts(groupContacts, primaryId) {
       })),
       defaultContactId,
       allowKeepBoth: field === 'note',
-      requiresChoice: field === 'photo' || field === 'bday',
+      requiresChoice: field === 'photo' || field === 'bday' || field === 'uid',
     })
   }
 
@@ -569,18 +564,19 @@ function unionList(contacts, field, keyFn) {
 function mergeUnknownLines(contacts, primary, choices) {
   const birthdayLines = cloneFieldValue('bday', chooseFieldValue(contacts, primary, 'bday', choices))
   const photoLines = cloneFieldValue('photo', chooseFieldValue(contacts, primary, 'photo', choices))
-  const primaryHasUid = unknownLinesOf(primary).some((line) => getPropertyName(line) === 'UID')
+  const uidContact = chosenContact(contacts, readChoice(choices, 'uid'))
+  const uidLine = getUidLine(uidContact) ?? getUidLine(primary) ?? contacts.map(getUidLine).find(Boolean)
 
   const out = []
   const seen = new Set()
   const propertiesPresent = new Set()
 
-  function add(line, fromPrimary) {
+  function add(line) {
     if (typeof line !== 'string') return
     const property = getPropertyName(line)
     if (property === 'VERSION' || property === 'BEGIN' || property === 'END') return
     if (property === 'CATEGORIES' || property === 'BDAY' || property === 'PHOTO') return
-    if (!fromPrimary && property === 'UID' && primaryHasUid) return
+    if (property === 'UID' && line !== uidLine) return
     if ((property === 'UID' || property === 'PRODID' || property === 'REV') && propertiesPresent.has(property)) return
     if (seen.has(line)) return
     seen.add(line)
@@ -588,10 +584,10 @@ function mergeUnknownLines(contacts, primary, choices) {
     out.push(line)
   }
 
-  for (const line of unknownLinesOf(primary)) add(line, true)
+  for (const line of unknownLinesOf(primary)) add(line)
   for (const contact of contacts) {
     if (contact === primary) continue
-    for (const line of unknownLinesOf(contact)) add(line, false)
+    for (const line of unknownLinesOf(contact)) add(line)
   }
 
   for (const line of birthdayLines) {
@@ -615,10 +611,10 @@ function mergeUnknownLines(contacts, primary, choices) {
  * user's per-conflict choice. CATEGORIES are unioned through categories.js.
  */
 export function buildMerge(groupContacts, primaryId, choices = {}) {
-  const contacts = asArray(groupContacts).filter((contact) => contact && typeof contact === 'object')
-  if (contacts.length === 0) return null
-  const primary = contacts.find((contact) => contact.id === primaryId) ?? contacts[0]
+  const input = asArray(groupContacts).filter((contact) => contact && typeof contact === 'object')
+  const primary = input.find((contact) => contact.id === primaryId) ?? input[0]
   if (!primary) return null
+  const contacts = input.toSorted(compareContactIds)
 
   const conflicts = findMergeConflicts(contacts, primary.id)
   for (const conflict of conflicts) {
@@ -637,10 +633,10 @@ export function buildMerge(groupContacts, primaryId, choices = {}) {
     title: cloneFieldValue('title', chooseFieldValue(contacts, primary, 'title', choices)),
     nickname: cloneFieldValue('nickname', chooseFieldValue(contacts, primary, 'nickname', choices)),
     note: cloneFieldValue('note', chooseFieldValue(contacts, primary, 'note', choices)),
-    tel: unionList(contacts, 'tel', telUnionKey),
-    email: unionList(contacts, 'email', emailUnionKey),
-    url: unionList(contacts, 'url', urlUnionKey),
-    adr: unionList(contacts, 'adr', adrUnionKey),
+    tel: unionList(contacts, 'tel', telIdentityKey),
+    email: unionList(contacts, 'email', emailIdentityKey),
+    url: unionList(contacts, 'url', urlIdentityKey),
+    adr: unionList(contacts, 'adr', addressIdentityKey),
     custom: unionList(contacts, 'custom', customUnionKey),
     unknownLines: mergeUnknownLines(contacts, primary, choices),
     raw: primary.raw,

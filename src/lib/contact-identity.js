@@ -23,11 +23,13 @@ function isUidLine(line) {
   return getPropertyName(line) === 'UID'
 }
 
-/** The contact's raw UID value, or '' when there is none. */
+/** First UID line with a value, including any property group or parameters. */
+export function getUidLine(contact) {
+  return (contact?.unknownLines ?? []).find((line) => isUidLine(line) && parsePropertyLine(line)?.value)
+}
+
 export function getUid(contact) {
-  const line = (contact?.unknownLines ?? []).find(isUidLine)
-  if (!line) return ''
-  return parsePropertyLine(line)?.value ?? ''
+  return parsePropertyLine(getUidLine(contact))?.value ?? ''
 }
 
 /** True when the contact carries a UID line. */
@@ -123,17 +125,23 @@ function structuredNamesConflict(a, b) {
 }
 
 const MIN_PHONE_DIGITS = 7
+const INTERNATIONAL_PREFIX = /^(?:tel:\s*)?(?:\+|00)/i
 
 function phonesIntersect(a, b) {
-  const aPhones = phonesOf(a)
-  const bPhones = phonesOf(b)
-  for (const aPhone of aPhones) {
-    for (const bPhone of bPhones) {
-      if (aPhone.length < MIN_PHONE_DIGITS || bPhone.length < MIN_PHONE_DIGITS) continue
+  const bPhones = (b?.tel ?? []).map((item) => ({
+    digits: normalizePhone(item.value),
+    international: INTERNATIONAL_PREFIX.test(String(item.value ?? '').trim()),
+  }))
+  for (const item of a?.tel ?? []) {
+    const aPhone = normalizePhone(item.value)
+    if (aPhone.length < MIN_PHONE_DIGITS) continue
+    const aInternational = INTERNATIONAL_PREFIX.test(String(item.value ?? '').trim())
+    for (const { digits: bPhone, international: bInternational } of bPhones) {
+      if (bPhone.length < MIN_PHONE_DIGITS) continue
       if (aPhone === bPhone) return aPhone
       // A national number may match an international one by its tail. Two
       // numbers that both carry a country code must match in full.
-      const oneIsNational = aPhone.length <= 10 || bPhone.length <= 10
+      const oneIsNational = (!aInternational && aPhone.length === 10) || (!bInternational && bPhone.length === 10)
       if (oneIsNational && aPhone.length >= 10 && bPhone.length >= 10 && aPhone.slice(-10) === bPhone.slice(-10)) {
         return aPhone
       }
@@ -148,9 +156,9 @@ function phonesIntersect(a, b) {
  *
  * Rules, in order:
  * 1. Both UIDs present: equal -> match, different -> never match.
- * 2. Shared email -> match.
+ * 2. Shared email -> match, weak if the names disagree.
  * 3. Shared phone AND matching name -> match.
- * 4. Matching name with no conflicting email/phone on both sides -> weak match.
+ * 4. Matching name with no email/phone on either side -> weak match.
  */
 export function matchContacts(a, b) {
   if (!a || !b) return null
@@ -223,6 +231,7 @@ export function buildContactIndex(contacts) {
 }
 
 const REASON_RANK = { uid: 0, email: 1, 'phone-name': 2, name: 3 }
+const WEAK_MATCH_OFFSET = Object.keys(REASON_RANK).length
 
 /**
  * Best match for one contact inside an index, or null.
@@ -261,7 +270,7 @@ export function findMatch(contact, index, exclude = null) {
     if (exclude?.has(candidate)) continue
     const result = matchContacts(contact, candidate)
     if (!result) continue
-    const rank = REASON_RANK[result.reason]
+    const rank = REASON_RANK[result.reason] + (result.strength === 'weak' ? WEAK_MATCH_OFFSET : 0)
     if (rank < bestRank || (rank === bestRank && index.order.get(candidate) < index.order.get(best.contact))) {
       best = { contact: candidate, ...result }
       bestRank = rank

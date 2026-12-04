@@ -41,9 +41,13 @@ npm run preview
 
 ## Parser note
 
-`cozy-vcard` is used for the fields it handles well (FN, N, ORG, TITLE, NOTE — including quoted-printable/charset decoding). Testing showed it silently drops any `TEL`/`EMAIL`/`URL` line with no `TYPE` parameter (e.g. a bare `TEL:555-1234`) and drops all `X-` custom lines outright. Since the project's requirement is "never silently drop a field," `src/lib/vcard-parser.js` parses those four groups directly from the raw, unfolded lines instead and only leans on `cozy-vcard` for the simple fields it doesn't mishandle.
+`src/lib/vcard-parser.js` parses vCard 2.1, 3.0, and 4.0 locally. It handles folded lines, quoted parameters, legacy quoted-printable and charset encodings, and fields such as a bare `TEL:555-1234`. It keeps custom `X-` fields and retains unmodeled properties such as `UID` and `CATEGORIES` for export.
 
-Apple-style property groups are handled too: `item1.TEL` is split from its group prefix and parsed as a normal phone, its `item1.X-ABLabel` becomes that field's label, and the writer re-emits each labeled field under a freshly numbered group (`item1`, `item2`, …) so labels cannot cross-wire after a merge.
+For Apple-style groups, the parser attaches `item1.X-ABLabel` to its matching field, such as `item1.TEL`. The writer gives each retained labeled field a fresh group number so its label stays attached to the correct field.
+
+## Export compatibility
+
+Export writes standard vCard 3.0 by default. The export menu also offers vCard 4.0. Use the default 3.0 export first when moving contacts between apps. Google Contacts and Nextcloud document `.vcf` import. Field support can vary by client, so try a small sample and check fields such as groups, photos, birthdays, and custom labels before importing an entire address book. The built-in export check compares the output with the source using this project's parser. [Google Contacts import guide](https://support.google.com/contacts/answer/15147365?hl=en) · [Nextcloud Contacts manual](https://docs.nextcloud.com/server/stable/user_manual/en/groupware/contacts.html)
 
 ## Structure
 
@@ -52,12 +56,12 @@ ARCHITECTURE.md      # internal data model, module map, spec deviations — read
 CHANGELOG.md         # version history
 src/
   lib/
-    vcard-parser.js   # raw-line + cozy-vcard hybrid parser -> internal contact model
+    vcard-parser.js   # local vCard 2.1/3.0/4.0 parser -> internal contact model
     vcard-writer.js    # internal contact model -> vCard 3.0 (default) or 4.0 text (escaping, octet folding)
     vcard-check.js     # read-only import checks: byte decoding + structural scan of raw text
     export-check.js    # pure export verification: re-parse the output and compare with the source
     file-state.js      # svelte store: files, layout, selection, copy/move/ask-drop, batch ops, group ops, edits, missing-UID repair, file creation, revision tokens + dirty tracking, close-with-unsaved-changes flow, shared commit() and undo/redo
-    history.js         # pure undo/redo stack (50 steps) + toolbar state + keyboard shortcut decision
+    history.js         # undo/redo stack with a step limit and a retained-memory budget
     contact-identity.js # shared "same contact" rules: UID/email/phone/name normalization and matching
     compare.js          # pure file-cleanup and contact-comparison logic
     duplicates.js       # pure duplicate grouping, conflict detection, and merge building for one file
@@ -80,6 +84,7 @@ src/
     FileCheckModal.svelte # import report: versions, error/warning counts, line numbers
     ExportCheckModal.svelte # pre-download warning when the export check finds differences
     FilePanel.svelte    # per-file list + text/group filters; selection bar; export button; file-actions menu; group operations; SortableJS drop target/source
+    VirtualList.svelte  # mounts rows near the viewport on large contact lists
     ContactRow.svelte   # one contact row; checkbox, drag handle, group badges, expandable detail, edit toggle
     ContactEditor.svelte # inline field editor, mounted inside a row while editing
     RemoveFieldsModal.svelte # choose photos/birthdays and selected/all scope, then confirm removal

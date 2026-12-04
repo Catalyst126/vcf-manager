@@ -26,14 +26,12 @@ Per-version notes live in `CHANGELOG.md`; future version notes go into
   multi-route site, so there's no `+page.js`/routing layer to speak of.
   `src/routes/index.svelte` is just where the top-level layout component
   lives, matching the file layout the project spec suggested.
-- **cozy-vcard** for a handful of fields (see "Parser" below) — **not** for
-  everything, despite the spec's instruction to use it broadly. See
-  "Deviations from the spec" for why.
+- **Local vCard parser and writer** for import and export. Both run in the
+  browser and in the Node verification scripts.
 - **SortableJS** for the drag gesture only, not for the actual data mutation
   — see "Deviations from the spec".
-- No virtualized list library (no `@tanstack/virtual`, no
-  `svelte-virtual-list`), despite the spec suggesting one. Plain DOM
-  rendering was left as-is; see "Known limitations."
+- **VirtualList.svelte** renders the contact list with variable-height rows
+  and uses the browser's `ResizeObserver` to measure them.
 
 ## The data model
 
@@ -119,7 +117,7 @@ src/
                        flow, and the shared `commit()` that records one
                        snapshot before every mutation. No DOM dependency —
                        everything here is Node-testable.
-    history.js        Pure undo/redo stack of file snapshots (50 steps):
+    history.js        Undo/redo stack with a 50-step limit and a retained-byte budget:
                        push/undo/redo/canUndo/canRedo/labels/clear, plus
                        historyInfo for the toolbar and historyShortcut for
                        the keyboard. No store or DOM access.
@@ -141,8 +139,8 @@ src/
     media-fields.js   Pure birthday/photo logic over BDAY/PHOTO lines in
                        unknownLines: all accepted date forms (including the
                        1604 no-year placeholder), validation, JPEG/PNG/GIF/
-                       WebP byte sniffing, base64/data-URI decoding, the
-                       5 MB display cap, and canonical write/remove helpers.
+                       WebP byte sniffing, base64/data-URI decoding, byte and
+                       pixel limits, and canonical write/remove helpers.
                        Raw syntax stays in the parser/writer.
     vendor-fields.js  Pure X- field logic: confident vendor-prefix detection,
                        scanning into vendor -> property -> line/contact/sample
@@ -224,6 +222,9 @@ src/
                          file-actions menu (including Check file…), group
                          operations, and the SortableJS instance (drag source
                          + drop target).
+    VirtualList.svelte  Scroll container and measured row layout. Mounts
+                        rows near the viewport when the filtered list has
+                        more than 200 contacts.
     FileCheckModal.svelte  Read-only import report: card/version counts,
                          errors/warnings/information, line numbers, and the
                          100-issue cap.
@@ -274,18 +275,18 @@ examples/
 
 ## Parser (`vcard-parser.js`)
 
-Handles vCard 2.1, 3.0, and 4.0 input. The core design: **it parses every
-line itself**, and only asks `cozy-vcard` for six specific fields (`FN`,
-`N`, `ORG`, `TITLE`, `NOTE`, `NICKNAME`) that testing showed the library
-handles correctly, including quoted-printable/charset decoding.
+The local parser handles vCard 2.1, 3.0, and 4.0. It unfolds lines, reads
+quoted parameters, decodes quoted-printable values using their declared
+charset, and handles escaped separators in structured fields like `N` and
+`ADR`. It retains original property lines for extra `N` or `ADR` components
+and multi-part `ORG` values. A missing `FN` gets a display name for the UI.
+The writer omits that generated name from the export.
 
-Everything else — `TEL`/`EMAIL`/`URL`/`ADR`, `X-` custom fields, and any
-property the app doesn't model at all (`BDAY`, `PHOTO`, `CATEGORIES`, `UID`,
-`REV`, ...) — is parsed by hand from the raw, unfolded lines and unescaped
-with the app's own `unescapeValue`/`splitEscaped` helpers.
-
-Property lines that don't match anything above (not one of the six simple
-fields, not tel/email/url/adr, not `X-*`) land verbatim in `unknownLines`.
+The parser keeps unrecognized parameters on phone, email, URL, address,
+and custom-field entries. Unmodeled properties such as `BDAY`, `PHOTO`,
+`CATEGORIES`, `UID`, and `REV` go into `unknownLines` as unfolded text.
+The parser rejects input over 20,971,520 UTF-16 code units or 250,000 line
+breaks. A card over 10,000 property lines is skipped with a warning.
 
 A property-group prefix (`item1.TEL`) is split off the property name, so
 grouped TEL/EMAIL/URL/ADR values reach their normal lists. A grouped
@@ -296,9 +297,8 @@ with its group kept, so nothing is dropped.
 
 ## Writer (`vcard-writer.js`)
 
-A genuinely thin serializer, as the spec asked for — it does not call
-`cozy-vcard`'s own writer at all. `serializeVCardFile(contacts, version)`
-writes vCard **3.0 by default**; pass `'4.0'` for a vCard 4.0 export. For
+The local serializer `serializeVCardFile(contacts, version)` writes vCard
+**3.0 by default**. Pass `'4.0'` for a vCard 4.0 export. For
 every field the app models, it:
 
 - Emits `VERSION:3.0` or `VERSION:4.0` directly after `BEGIN:VCARD`.
@@ -325,12 +325,11 @@ line (through the same folding pass). PHOTO and the two invalid 4.0
 parameters are the only properties it rewrites for version conversion;
 everything else — `LABEL`, `MAILER`, `CLASS`, `NAME`, `PROFILE`, `AGENT`,
 `UID`, `KIND`, `MEMBER`, `ANNIVERSARY`, `GENDER`, and every other property
-the app doesn't model — passes through unchanged. No property is ever
-silently dropped. See deviation #3 below.
+the app doesn't model — generally passes through. The writer omits
+malformed structural markers and oversized PHOTO payloads. See deviation #3
+below.
 
-The default 3.0 output is unchanged byte-for-byte for ASCII input;
-`npm run verify` pins SHA-256 hashes of every example fixture for that
-reason.
+`npm run verify` pins SHA-256 hashes for selected vCard 3.0 fixture exports.
 
 Items that carry a label are written as a pair with a freshly numbered group
 (`item1.TEL` immediately followed by `item1.X-ABLabel:`), so the label
@@ -353,19 +352,15 @@ rewrite an input form it doesn't understand.
 
 - `getBirthday(contact)` reads the first BDAY line, tolerates a group prefix,
   parameters, and any case, and returns `none` / `date` / `noyear` /
-  `unusual`. Accepted values are `YYYY-MM-DD`, `YYYYMMDD`, `--MM-DD`,
-  `--MMDD`, and Apple's `1604-MM-DD` / `1604MMDD` no-year placeholder. A real
-  calendar date is required (29 February only in a leap year); anything else
-  is shown read-only as unusual text and left untouched.
+  `unusual`. Accepted values include `YYYY-MM-DD`, `YYYYMMDD`, `YYYY-MM`,
+  `YYYY`, `--MM-DD`, `--MMDD`, and Apple's `1604-MM-DD` / `1604MMDD`
+  no-year placeholder. Unrecognized values appear as read-only text.
 - `setBirthday()` removes every BDAY line and adds one canonical line.
-  `removeBirthday()` drops them all. The exported value is always
-  `YYYY-MM-DD` or `--MM-DD`.
-- `getPhotoInfo(contact)` reads the first PHOTO line. A `VALUE=uri` parameter
-  or an `http(s)://` value is a link: it is shown as "Linked photo (not
-  loaded)" and is never fetched. Otherwise the value is decoded as base64
-  (with or without a `data:` prefix) and accepted only if it is at most 5 MB
-  and its magic bytes are JPEG, PNG, GIF, or WebP. Invalid base64, non-image
-  bytes, SVG, and oversized input all produce "Photo cannot be shown."
+  `removeBirthday()` drops them all.
+- `getPhotoInfo(contact)` uses the first usable PHOTO line. The UI shows
+  links as text. Embedded images need valid base64 and a recognized
+  JPEG, PNG, GIF, or WebP structure. The byte limit is 10 MiB and the pixel
+  limit is 40 megapixels when the dimensions can be read from the header.
 - `setPhoto()` accepts JPEG bytes only (the editor always re-encodes to JPEG),
   removes every old PHOTO line, and writes one `PHOTO;ENCODING=b;TYPE=JPEG:`
   line. `removePhoto()` drops them all.
@@ -609,10 +604,9 @@ leaving the page prompts only when there is something to lose.
 `history.js` is a pure stack with no store access. `file-state.js` owns the
 snapshot shape and applies the step that `undo()`/`redo()` return:
 
-- A snapshot holds `files` with `id`, `name`, `size`, `contacts`, `warnings`,
-  `versionsSeen` and `revision`. It never includes layout, settings, filters,
-  selection, the active file or `savedRevision`. Contacts are shared by
-  reference, so a step is cheap even for a file with thousands of contacts.
+- A snapshot holds the open files, their contact references, import reports,
+  and revision metadata. Layout, settings, filters, selection and the active
+  file stay outside the snapshot.
 - `commit(label, updater)` is the one path every mutating operation uses: it
   computes the next file list, skips the history push when nothing changed,
   records one snapshot, then performs one `files.update`. A multi-file move is
@@ -624,7 +618,9 @@ snapshot shape and applies the step that `undo()`/`redo()` return:
   undo returns it to its last exported state. The last exported revision of
   every file id is kept in a module-level map, because it must survive a file
   leaving and re-entering the file list (undo close).
-- History keeps 50 steps. A new action clears the redo stack. `labels()`
+- History keeps up to 50 undo steps and drops older steps to limit the
+  estimated retained contact data to 100 MiB. The most recent step in each
+  stack can exceed that budget. A new action clears the redo stack. `labels()`
   reports the next undo/redo action so the toolbar can name it.
 - The toolbar exposes Undo/Redo buttons (disabled when empty, tooltip names
   the action) and a short "Undone: …" message. Ctrl+Z, Ctrl+Y and
@@ -640,31 +636,29 @@ deterministic and deliberately conservative. `matchContacts(a, b)` returns
 
 | # | Match when | Reason | Strength |
 |---|---|---|---|
-| 1 | Both have a UID and the UIDs are equal (trimmed, case-insensitive) | `uid` | strong |
-| 2 | Any normalized email is equal | `email` | strong |
-| 3 | Any normalized phone is equal **and** names match | `phone-name` | strong |
-| 4 | Names match, with no conflicting email/phone on both sides | `name` | weak |
+| 1 | Both have a UID and the trimmed values match exactly | `uid` | strong |
+| 2 | Any normalized email is equal | `email` | weak if both have names and those names differ, otherwise strong |
+| 3 | Normalized phones of at least seven digits match and names match | `phone-name` | strong |
+| 4 | Names match, neither contact has an email or phone, and structured name parts agree when both are present | `name` | weak |
 
 Rules that prevent false matches:
 
-- Both UIDs present and different → never a match, even with a shared email.
-- Both sides have emails and none are equal → not a name-only match.
-- Both sides have phones and none are equal → not a name-only match.
-- A shared phone with different names → no match (shared household number).
-- Same name with different non-empty emails → no match.
+- A grouped UID such as `item1.UID` has the same authority as `UID`.
+- Different UIDs rule out a match, even when the contacts share an email.
 
 Normalization: emails are trimmed/lowercased with `mailto:` stripped; phones
-keep digits only (leading `00` treated as an international prefix) and match
-exactly or on the last 10 digits; names are NFKC, lowercased, whitespace-
+keep digits only (leading `00` treated as an international prefix). Matching
+on the last ten digits requires a ten-digit number without an explicit
+international prefix. Names are NFKC, lowercased, whitespace-
 collapsed, punctuation-stripped, and compared both given-first and
 family-first from `FN` and the structured `N` parts.
 
-`buildContactIndex` + `findMatch` index UIDs, emails, phone tails, and names
-once so comparing large files stays linear-ish rather than O(n²) with a full
-`matchContacts` call per pair.
+`buildContactIndex` + `findMatch` index UIDs, emails, phone tails, and names.
+Each indexed value contributes at most 50 candidates to a lookup, so a
+shared value in a very large group can leave some matches unreported.
 
-Weak (name-only) matches are always reported but are **opt-in** for removal;
-the cleanup dialog leaves them out unless the user ticks the box.
+Strong matches take priority when a lookup finds both strong and weak
+candidates. Cleanup removes weak matches only when the user opts in.
 
 `compareForCleanup(targetFile, referenceFiles, { includeWeak })` is
 `target − references`: a target contact is removed when it has a strong match
@@ -721,9 +715,7 @@ CATEGORIES syntax stays behind the parser/writer helpers used by
 The v0.11.0 duplicate finder works inside **one** file and deliberately
 reuses `matchContacts`/`buildContactIndex` from `contact-identity.js` rather
 than defining a second idea of "the same person." That means the Compare
-feature and the duplicate finder can never disagree about a match, and the
-conservative rules documented above apply unchanged: different UIDs never
-match, and empty values never match.
+feature and the duplicate finder use the same rules to score a pair.
 
 `findDuplicateGroups(contacts, { matchNameOnly })`:
 
@@ -731,27 +723,30 @@ match, and empty values never match.
   otherwise empty card with a synthetic name such as `(no name)` or a string
   made only of `N` separators (`; ; ; ;`), and those must not match each
   other. `isBlankContact` recognizes both forms.
-- Excludes name-only matches unless `matchNameOnly` is true.
+- Excludes name-only matches unless `matchNameOnly` is true. Weak matches
+  based on a shared email can still appear in a group.
 - Uses the same candidate index as Compare, then unions matched pairs, so
   groups are **connected sets**, not cliques. A group is marked `chained`
   when its matched-pair count is less than `n(n-1)/2`; the dialog warns
   before merging one.
-- Reports every matched pair with its Compare reason, an `identical` flag,
-  and a default primary chosen by `countFilledFields` (ties keep the earlier
-  contact).
+- Reports matched pairs and their reasons, marks identical groups, and
+  chooses the contact with the most filled fields as the default primary.
+  It breaks ties by UID presence, then by UID value and contact ID. The
+  group ID uses the sorted member IDs. All contacts with a repeated
+  internal ID are excluded from groups and the dialog reports the problem.
 
 Merging is split into pure building and one atomic store write:
 
-- `findMergeConflicts` lists single-value conflicts (name, name parts,
-  organization, title, nickname, note, birthday, photo). Empty values are not
-  options; the primary's non-empty value is the default. Notes may also use
-  `NOTE_KEEP_BOTH`, which joins distinct notes with a blank line.
-- `buildMerge` keeps the primary's `id`, `UID`, `sourceVersion`, and original
-  `raw` snapshot. Lists (`tel`, `email`, `url`, `adr`, `custom`) are unioned
-  and deduped by normalized content while keeping the first label; CATEGORIES
-  are unioned through `categories.js`; other `unknownLines` are exact-deduped.
-  A second `UID`, `PRODID`, or `REV` is never added. The result is marked
-  `edited`.
+- `findMergeConflicts` lists single-value conflicts. UID, photo, and birthday
+  conflicts require a choice before the merge can proceed. Other fields
+  prefer the primary's value and fall back in contact-ID order. Notes can
+  be joined with a blank line using `NOTE_KEEP_BOTH`.
+- `buildMerge` keeps the primary's `id`, `sourceVersion`, and original `raw`
+  snapshot. It uses another contact's UID if the primary has none and
+  honors the chosen UID when there is a conflict. It combines list values,
+  preserving distinct types, Apple labels, and custom-field groups.
+  It reports discarded conflict values in `mergeDropped`, combines
+  categories, and keeps at most one `UID`, `PRODID`, or `REV`.
 - `mergeContacts` replaces the primary and removes the other copies in one
   `files.update`. `removeDuplicateCopies` deletes copies without marking the
   kept contact edited. `mergeDuplicateGroups` applies the bulk "merge all
@@ -765,7 +760,13 @@ any mutation. The confirmation always states that the file on disk does not
 change and the change is lost if the tab closes before export. "Not
 duplicates" hides a group for the current dialog session only.
 
-## Drag-and-drop wiring
+## Contact list and drag-and-drop
+
+`FilePanel.svelte` passes the filtered contacts to `VirtualList.svelte` and
+passes selection state to each mounted row. For filtered lists over 200
+contacts, the list mounts only the rows within and near the viewport. It
+estimates unmeasured row heights and measures mounted rows when they resize.
+Finding rows to mount still walks the filtered list.
 
 `FilePanel.svelte` creates one `SortableJS` instance per panel, all sharing
 `DRAG_GROUP` so any panel can be a source or target for any other. Key
@@ -783,13 +784,9 @@ mode.
 
 ## Deviations from the spec (and why)
 
-1. **Parser doesn't route everything through cozy-vcard.** The spec said to
-   use it broadly. Testing found it silently drops any `TEL`/`EMAIL`/`URL`
-   line with no `TYPE` parameter, and drops all `X-` lines outright. Given
-   the spec's own explicit rule — never silently drop a field — that
-   library behavior couldn't be relied on, so those fields (plus anything
-   else unmodeled) are hand-parsed instead. cozy-vcard is still used for the
-   six simple fields it does handle correctly.
+1. **The parser is maintained in this project.** The original spec called
+   for a library. The local parser retains bare contact fields, vendor
+   fields, and unmodeled properties for export.
 
 2. **SortableJS's native `pull:true`/remove-from-source move mechanic isn't
    used.** The spec's technical notes suggested it. Instead, every panel
@@ -812,14 +809,12 @@ mode.
    are PHOTO (3.0 `ENCODING=b` ↔ 4.0 `data:` URI, because the two versions
    spell embedded bytes differently) and 4.0 export of
    `ENCODING=QUOTED-PRINTABLE` / `CHARSET` (decoded and removed, because 4.0
-   forbids both). Everything else, including `LABEL`, `MAILER`, `CLASS`,
-   `NAME`, `PROFILE`, and `AGENT`, stays byte-for-byte unchanged.
-   This is the same trade-off the spec already accepts for 2.1 sources in
-   general ("some fields may have parsed lossily").
+   forbids both). Other properties such as `LABEL`, `MAILER`, `CLASS`,
+   `NAME`, `PROFILE`, and `AGENT` retain their unfolded text. The writer
+   applies its own line folding when emitting them.
 
-4. **No virtualized list.** The spec suggested `@tanstack/virtual` or
-   `svelte-virtual-list` if contact counts might exceed a few hundred.
-   Plain DOM rendering was kept for simplicity; see "Known limitations."
+4. **The project supplies its own virtual list.** `VirtualList.svelte`
+   provides measured rows and the scroll container shared with SortableJS.
 
 5. **Only `dragAction` is persisted to `localStorage`,** not the
    tabs/side-by-side layout choice. The spec's settings section mentions
@@ -831,40 +826,18 @@ mode.
 
 ## Known limitations (honestly)
 
-- **No automated browser-based end-to-end tests.** There is still no
-  Playwright/Puppeteer suite. Verification takes three forms: (a)
-  `npm run build`, which catches Svelte compile errors and bad imports, (b)
-  `scripts/verify-core-logic.mjs`, which exercises the parser, writer, and
-  every `file-state.js` mutation directly in Node with `FileReader`/
-  `localStorage` stubbed, and (c) manual click-through in the in-app browser.
-  v0.15.0's birthday/photo views, editor, bulk-removal window, undo, and
-  export were clicked through that way. v0.16.0's vendor-field dialog
-  (grouping, counts, select-all, unknown warning, prefix option, Apply, and
-  undo) was also clicked through that way. **v0.18.0's export menu, Check
-  file dialog, export-differences dialog, and close-with-unsaved-changes
-  pause were not clicked through in a browser** — they are covered by the
-  build, Node checks of the pure modules, and code review only. Older flows,
-  CSS layout, and actual mouse-drag behavior remain review-only, and no
-  automated suite covers them.
-- **The import and export checks are structural, not authoritative.** They
+- **Browser checks are run case by case.** The repository includes Node
+  verification scripts and a production build check. The browser smoke
+  test exercised import, scrolling a 5,000-contact file, filtering, the
+  Check file dialog, and a selected-contact download.
+- **The import and export checks use the project's own parser.** They
   look for missing/unknown fields, invalid 4.0 syntax, stray BEGIN/END,
   duplicate UIDs, decoding damage, and writer/re-parse differences. A defect
-  shared by the parser and writer (both work on the same internal model) can
-  pass the export check, and neither check proves that another vCard client
-  will accept the file.
-- **Birthday/photo parsing is intentionally narrow.** Only the first BDAY and
-  first PHOTO line are displayed, while every matching line is replaced or
-  removed on write. Embedded photos must be base64 (with or without a
-  `data:` prefix) and JPEG/PNG/GIF/WebP; other encodings show "Photo cannot be
-  shown." The date input uses 2000 as its internal placeholder year for
-  no-year dates, and a literal 1604 birthday is treated as Apple's no-year
-  marker.
-- **No virtualization** — a file with, say, 2,000+ contacts will render
-  2,000+ DOM rows in one panel. Fine for "a few hundred" per the spec;
-  likely sluggish well beyond that.
-- **ADR/N component splitting assumes standard vCard escaping.** It's
-  escape-aware (won't break on an address containing a literal `;`), but it
-  hasn't been tested against deliberately adversarial input.
+  shared by the parser and writer can pass the export check. Compatibility
+  requires importing the output into the destination client.
+- **Virtualization reduces the number of rows in the DOM.** The full
+  contact list remains in memory. Parsing, filtering, and exporting still
+  process the relevant contact data.
 - **Custom field keys are case-normalized to uppercase on save** (via the
   editor's `normalizeCustomKey`) but are left as originally cased if never
   edited. A file with both `X-abLabel` and `X-ABLABEL` from different
@@ -873,8 +846,7 @@ mode.
   finding, conflict defaults, merge building, and all three store mutations
   are covered by `npm run verify`; the modal's layout, radio/select wiring,
   confirmations, and the "Not duplicates" hiding are reviewed but were not
-  clicked through by an automated browser test. The same applies to the
-  build-only CSP console check.
+  clicked through by an automated browser test.
 - **Phone normalization is offline-only.** The calling-code table was written
   without internet access and was not checked against the ITU E.164 list.
   Countries whose trunk prefix was uncertain are stored as `null`, so they

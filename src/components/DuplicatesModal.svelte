@@ -98,11 +98,18 @@
       const groupChoices = choiceOverrides.get(group.id)
       return (conflictsByGroup.get(group.id) ?? []).map((conflict) => {
         const chosen = groupChoices?.get(conflict.field)
-        const valid = chosen === NOTE_KEEP_BOTH || conflict.options.some((option) => option.contactId === chosen)
-        return [`${group.id}|${conflict.field}`, valid ? chosen : conflict.defaultContactId]
+        const valid = (conflict.allowKeepBoth && chosen === NOTE_KEEP_BOTH) ||
+          conflict.options.some((option) => option.contactId === chosen)
+        return [`${group.id}|${conflict.field}`, valid ? chosen : conflict.requiresChoice ? '' : conflict.defaultContactId]
       })
     })
   )
+
+  $: missingChoices = new Set(groups.filter((group) =>
+    (conflictsByGroup.get(group.id) ?? []).some((conflict) =>
+      conflict.requiresChoice && !resolvedChoices.get(`${group.id}|${conflict.field}`)
+    )
+  ).map((group) => group.id))
 
   $: identicalPlan = getIdenticalMergePlan(groups)
 
@@ -296,6 +303,10 @@
       <div class="message error" role="alert">{scanError}</div>
     {/if}
 
+    {#if allGroups.duplicateIds?.length}
+      <div class="message error" role="alert">Contacts with repeated internal IDs were skipped.</div>
+    {/if}
+
     {#if message}
       <div class="message" role="status">{message}</div>
     {/if}
@@ -348,6 +359,9 @@
               ⚠ This group is chained: not every contact matches every other contact directly. Check carefully before merging.
             </div>
           {/if}
+          {#if group.pairs.some((pair) => pair.strength === 'weak')}
+            <p class="hint">This group includes less certain matches. Check the contacts before merging or deleting.</p>
+          {/if}
 
           <div class="keep-list">
             {#each group.contacts as contact (contact.id)}
@@ -386,6 +400,9 @@
                     value={resolvedChoices.get(`${group.id}|${conflict.field}`)}
                     on:change={(event) => setChoice(group, conflict.field, event.target.value)}
                   >
+                    {#if conflict.requiresChoice}
+                      <option value="" disabled>Choose a value to keep</option>
+                    {/if}
                     {#each conflict.options as option (option.contactId)}
                       <option value={option.contactId}>{option.display || '—'}</option>
                     {/each}
@@ -399,7 +416,7 @@
           {/if}
 
           <div class="group-actions">
-            <button class="primary" disabled={conflictErrors.has(group.id)} on:click={() => requestMerge(group)}>
+            <button class="primary" disabled={conflictErrors.has(group.id) || missingChoices.has(group.id)} on:click={() => requestMerge(group)}>
               Merge
             </button>
             <button class="danger" on:click={() => requestDelete(group)}>

@@ -18,7 +18,7 @@ export const MATCH_REASON_LABELS = {
  *
  * Every target contact is checked against every reference file. A contact is
  * removed when it has a strong match in at least one reference file, or when
- * includeWeak is true and it has only name-only matches.
+ * includeWeak is true and it has only weak matches.
  */
 export function compareForCleanup(targetFile, referenceFiles, options = {}) {
   const includeWeak = Boolean(options.includeWeak)

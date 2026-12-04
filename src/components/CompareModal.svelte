@@ -169,7 +169,7 @@
           {#if comparison.weakRemoveCount > 0}
             <label class="weak">
               <input type="checkbox" bind:checked={includeWeak} />
-              Also remove {comparison.weakRemoveCount} contacts that match by name only (less certain)
+              Also remove {comparison.weakRemoveCount} contacts with less certain matches
             </label>
           {/if}
 

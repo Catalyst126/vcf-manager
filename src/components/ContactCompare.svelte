@@ -168,7 +168,7 @@
     </p>
     {#if comparison.weakCount > 0}
       <p class="hint">
-        {comparison.weakCount} match{comparison.weakCount === 1 ? 'es' : ''} by name only, which is less certain.
+        {comparison.weakCount} less certain match{comparison.weakCount === 1 ? '' : 'es'}.
       </p>
     {/if}
 

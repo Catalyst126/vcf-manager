@@ -465,6 +465,15 @@ console.log('\n== compare: contact matching ==')
   const oneSidedA = contact('One Sided', 'EMAIL:one@example.com\n')
   const oneSidedB = contact('One Sided')
   check('a name-only match needs both sides to have no identifiers', matchContacts(oneSidedA, oneSidedB) === null)
+  check(
+    'DUP-9: opting into weak cleanup cannot remove a named contact based on a blank reference',
+    compareForCleanup(
+      { contacts: [oneSidedA] },
+      [{ id: 'name-only-reference', contacts: [oneSidedB] }],
+      { includeWeak: true }
+    ).remove.length,
+    0
+  )
 
   const nConflictA = contact('Same Fn', '')
   nConflictA.n = { family: 'Alpha', given: 'One', additional: '', prefix: '', suffix: '' }
@@ -479,6 +488,19 @@ console.log('\n== compare: contact matching ==')
   const intlA = contact('Intl Phone', 'TEL:+1 415 555 0199\n')
   const intlB = contact('Intl Phone', 'TEL:+44 415 555 0199\n')
   check('different country codes with the same last ten digits do not match', matchContacts(intlA, intlB) === null)
+  const shortIntl = contact('Intl Phone', 'TEL;VALUE=uri:tel:+65-8123-4567\n')
+  const longIntl = contact('Intl Phone', 'TEL:001 658 123 4567\n')
+  check('DUP-10: explicitly international numbers cannot match by their tail', matchContacts(shortIntl, longIntl), null)
+  check(
+    'DUP-10: a national number still matches its international form',
+    matchContacts(contact('Intl Phone', 'TEL:6581234567\n'), longIntl)?.reason,
+    'phone-name'
+  )
+  check(
+    'DUP-10: the same international number matches with different prefix notation',
+    matchContacts(shortIntl, contact('Intl Phone', 'TEL:0065 8123 4567\n'))?.reason,
+    'phone-name'
+  )
 }
 
 console.log('\n== compare: clean up Alpha vs Beta vs Gamma ==')
@@ -1066,10 +1088,11 @@ console.log('\n== duplicates: merge rules ==')
 
   const uidA = parseVCardFile(vcard('UID A', 'UID:one\nEMAIL:u@example.com\n')).contacts[0]
   const uidB = parseVCardFile(vcard('UID B', 'UID:two\nEMAIL:u@example.com\n')).contacts[0]
-  const uidMerged = buildMerge([uidA, uidB], uidA.id, {})
-  check('merge keeps only the primary UID value', getUid(uidMerged) === 'one')
+  check('DUP-4: conflicting UIDs require an explicit merge choice', buildMerge([uidA, uidB], uidA.id, {}), null)
+  const uidMerged = buildMerge([uidA, uidB], uidA.id, { uid: uidB.id })
+  check('DUP-4: merge keeps the chosen UID', getUid(uidMerged) === 'two')
   check('merge never adds a second UID line', uidMerged.unknownLines.filter((line) => getPropertyName(line) === 'UID').length === 1)
-  check('merge drops the other UID value', !uidMerged.unknownLines.some((line) => /uid:two/i.test(line)))
+  check('DUP-4: merge reports the discarded UID', uidMerged.mergeDropped.some(({ field, value }) => field === 'uid' && value === 'one'))
 
   const noUidPrimary = parseVCardFile(vcard('No UID', 'EMAIL:u@example.com\n')).contacts[0]
   const withUidOther = parseVCardFile(vcard('With UID', 'UID:other-uid\nEMAIL:u@example.com\n')).contacts[0]
@@ -1201,6 +1224,11 @@ console.log('\n== duplicates: bad input and speed ==')
   ])
   check('DUP-8: duplicate contact ids do not build a bogus group', duplicateIds.length === 0)
   check('DUP-8: duplicate contact ids are surfaced', duplicateIds.duplicateIds?.join(','), 'same')
+  const validA = plainContact({ id: 'valid-a', fn: 'Same Id', email: [{ value: 'valid@example.com' }] })
+  const validB = { ...validA, id: 'valid-b' }
+  const ambiguous = findDuplicateGroups([validA, plainContact({ id: validA.id }), validB])
+  check('DUP-8: even a blank card can make another card ID ambiguous', ambiguous.duplicateIds.join(','), validA.id)
+  check('DUP-8: neither occurrence of an ambiguous ID can be merged', ambiguous.length, 0)
   check(
     'findDuplicateGroups accepts a null options object',
     findDuplicateGroups(
@@ -1531,7 +1559,7 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     'none'
   )
 
-  // --- known destructive behaviours, pinned until the AUDIT findings are fixed ---
+  // --- duplicate and merge audit regressions ---
   const sharedEmailA = plainContact({
     id: 'fam-a',
     fn: 'Mom Smith',
@@ -1547,6 +1575,11 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     matchContacts(sharedEmailA, sharedEmailB)?.strength,
     'weak'
   )
+  const familyTarget = { id: 'family-target', contacts: [sharedEmailA, sharedEmailB] }
+  const familyReference = { id: 'family-ref', contacts: [sharedEmailA] }
+  check('DUP-1: cleanup keeps the other person by default', compareForCleanup(familyTarget, [familyReference]).keep[0]?.id, sharedEmailB.id)
+  const bothInReference = { id: 'family-both', contacts: [sharedEmailB, sharedEmailA] }
+  check('DUP-1: a weaker email match cannot hide an exact match', compareForCleanup({ ...familyTarget, contacts: [sharedEmailA] }, [bothInReference]).remove.length, 1)
 
   const uidPlain = plainContact({ id: 'uid-plain', fn: 'Uid Person', email: [{ id: 'e3', type: 'WORK', value: 'uid@example.com' }] })
   const uidTagged = plainContact({
@@ -1583,6 +1616,29 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     typeMerged.custom.filter((item) => item.key === 'X-ABDATE').length,
     2
   )
+  const labeledCard = (side) => {
+    const lines = [
+      'item1.TEL;TYPE=WORK:5550101234',
+      'item2.EMAIL;TYPE=WORK:labels@example.com',
+      'item3.URL;TYPE=WORK:https://example.com',
+      'item4.ADR;TYPE=WORK:;;1 Main St;Town;;;',
+    ].map((line, index) => `${line}\nitem${index + 1}.X-ABLabel:${side} ${index + 1}\n`).join('')
+    return vcard('Label Person', lines)
+  }
+  const labeledContacts = parseVCardFile(labeledCard('Reception') + labeledCard('Switchboard')).contacts
+  const labeledGroup = findDuplicateGroups(labeledContacts)[0]
+  check('DUP-5: different labels prevent an identical bulk merge', labeledGroup.identical, false)
+  const labelMerge = buildMerge(labeledContacts, labeledGroup.primaryId)
+  const mergedLabelExport = serializeVCardFile([labelMerge])
+  const [labelsAfterExport] = parseVCardFile(mergedLabelExport).contacts
+  for (const [index, field] of ['tel', 'email', 'url', 'adr'].entries()) {
+    check(
+      `DUP-5: both ${field} labels survive merge and export`,
+      labelsAfterExport[field].map((item) => item.label).sort().join('|'),
+      `Reception ${index + 1}|Switchboard ${index + 1}`
+    )
+  }
+  check('DUP-5: preserving both labels passes the export check', checkExportedContacts([labelMerge], mergedLabelExport).ok, true)
 
   const photoA = plainContact({
     id: 'photo-a',
@@ -1614,6 +1670,16 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
       photoMerged.unknownLines.includes('BDAY:1991-02-02'),
     true
   )
+  check('DUP-6: conflicting media values are reported as dropped', photoMerged.mergeDropped.map(({ field }) => field).sort().join(','), 'bday,photo')
+  await loadFiles([new FakeFile('duplicates-bulk-conflict.vcf', labeledCard('Reception') + labeledCard('Switchboard'))])
+  const labeledFile = get(files).find((file) => file.name === 'duplicates-bulk-conflict.vcf')
+  const [firstLabeled, secondLabeled] = labeledFile.contacts
+  check(
+    'DUP-6: the store rejects bulk removal of a contact with a different label',
+    mergeDuplicateGroups(labeledFile.id, [{ primaryId: firstLabeled.id, mergedContact: firstLabeled, removedIds: [secondLabeled.id] }]),
+    0
+  )
+  check('DUP-6: a rejected bulk merge leaves the file intact', get(files).find(({ id }) => id === labeledFile.id) === labeledFile)
 
   const tieCard = (org, id) =>
     plainContact({
@@ -1632,6 +1698,12 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
     'Org A|Org A'
   )
   check('DUP-7: the group id is deterministic', forward.id === backward.id, true)
+  const fallbackCards = [
+    { ...tieCards[0], org: '', title: 'Lead', note: 'Main card' },
+    tieCards[1],
+    tieCards[2],
+  ]
+  check('DUP-7: a missing primary value uses a stable fallback', buildMerge(fallbackCards.toReversed(), 'tie-a').org, 'Org B')
 
   // --- categories: escaped separators, case folding and empty names ---
   const categoryNames = ['Family, Friends', 'A\\B', 'Semi;colon', 'Case', 'case', '', '  ', ',', ' lead']
