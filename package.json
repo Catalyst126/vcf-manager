@@ -1,9 +1,17 @@
 {
   "name": "local-vcard-manager",
-  "description": "Local-only, client-side vCard (.vcf) viewer and editor. No uploads, no server, no network calls.",
+  "description": "Browser-based vCard (.vcf) viewer and editor that processes contact files locally.",
   "private": true,
   "license": "MIT",
-  "version": "0.19.0",
+  "version": "0.20.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Catalyst126/vcf-manager.git"
+  },
+  "homepage": "https://github.com/Catalyst126/vcf-manager#readme",
+  "bugs": {
+    "url": "https://github.com/Catalyst126/vcf-manager/issues"
+  },
   "type": "module",
   "engines": {
     "node": "^20.19.0 || >=22.12.0"

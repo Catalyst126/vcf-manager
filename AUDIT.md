@@ -1,5 +1,211 @@
 # Audit log
 
+This log records release verification and findings from earlier revisions. For
+current CSP and hosting requirements, see [Build and serve](ARCHITECTURE.md#build-and-serve).
+The production policy still permits inline style attributes for virtual row
+positions. It restricts stylesheet elements to same-origin files.
+
+## v0.20.0 release verification
+
+The final release checks ran on 08/12/2026 in Windows PowerShell with Node.js
+26.13.0, npm 11.20.0, and Vite 8.3.6. Earlier browser checks and benchmarks
+remain recorded below for their tested revisions and environments.
+
+| Check | Result |
+| --- | --- |
+| `npm.cmd run verify` | 1,604 passed, 0 failed. The dedicated vCard 2.1 checks also passed. |
+| `npm.cmd run build` | 176 modules transformed. The build includes the app, analysis worker, MIT licence, and third-party notices. |
+| `node scripts/verify-vcard-roundtrip.mjs` | 26 round trips across the 13 bundled examples, with zero differences. Earlier totals of 28 included a locally generated 5,000-contact fixture. |
+| Release documentation | Package and lockfile versions match v0.20.0. Local documentation links and all five screenshot paths resolve. |
+
+### Remaining release limitations
+
+- The export check uses the app's own parser. Destination address books may
+  interpret output differently. Damaged or unsupported legacy properties
+  may require access to the original file.
+- Imports are capped at 20 MiB per file, with separate card and photo limits.
+  Large open files can still take substantial memory. Crowded duplicate
+  buckets can hide matches.
+- Prior browser verification covered Chrome. Other engines, external static
+  hosts, and a full accessibility review were outside those checks. A static
+  host needs the CSP response header for frame protection.
+- The [security policy](SECURITY.md) documents GitHub private reporting.
+  Verification of the public reporting form is pending while the repository
+  is private.
+
+## vCard 2.1 import and export — 08/12/2026
+
+The import panel's “some fields may have parsed lossily” warning came from
+the presence of VERSION 2.1 in the parser's version set. It fired for intact
+cards. The audit also reproduced specific failures in legacy encoding,
+continuation lines, and property metadata. The importer now identifies the
+contact, property, and reason when it cannot interpret a value. The export
+check reports retained legacy syntax and actual omissions separately from
+import warnings.
+
+| Area | Findings and changes |
+| --- | --- |
+| Quoted-printable and charsets | Bare and named encoding parameters now work with quoted charset names, soft breaks, transport folds, and declared non-UTF-8 bytes. A dangling soft break no longer consumes the next property. Import keeps raw octets long enough to decode mixed character sets per property. Bad escapes, undecodable text, and unsupported charsets keep a recoverable source representation and produce a warning. |
+| Base64 and bare parameters | Folded and unindented Base64 lines now stay with their property. Blank lines and new properties end continuation. Bare type, encoding, and value-location tokens are recognized. Export writes inline binary as ENCODING=b in 3.0 and as a data URI in 4.0 where it can preserve the payload. The existing photo size cap still applies and is reported as an export omission. |
+| Text and structured properties | Literal and escaped separators retain their meaning in N, ADR, and ORG. Encoded punctuation stays inside its component. ORG units, extra components, explicit empty text properties, and grouped property relationships survive export. |
+| Vendor and unsupported properties | Quoted parameter content, vendor values, grouped Apple labels, and opaque references are retained. Nested 2.1 AGENT contacts stay attached to their parent as an escaped property. The exporter warns about retained legacy forms such as standalone LABEL, GEO, text SOUND, and embedded AGENT where the target has no compatible form or the nested card keeps its source version. |
+
+The synthetic fixtures in [scripts/fixtures](scripts/fixtures) exercise a
+Windows-1252 and UTF-8 mixture, ISO-8859-1, Shift_JIS, malformed input, and
+valid legacy syntax. [verify-vcard21.mjs](scripts/verify-vcard21.mjs) compares
+model values and unfolded 3.0/4.0 wire lines to hand-written expectations.
+It also checks contact-specific warnings and confirms that a long malformed
+value survives folding. The test runs as part of the core regression suite.
+[Versit vCard 2.1](https://github.com/emacsmirror/addressbook/blob/master/vcard-21.txt),
+[RFC 2426](https://www.rfc-editor.org/rfc/rfc2426.html),
+[RFC 6350](https://www.rfc-editor.org/rfc/rfc6350.html)
+
+| Verification | Result |
+| --- | --- |
+| Core regression suite | 1,604 assertions passed, plus the independent legacy import and wire checks. |
+| Example round trips | 28 checks over 14 files, with zero differences. This run included the local synthetic 5,000-contact file. |
+| Production build | Passed with 176 modules transformed. |
+| Parser fuzz suite | 1,000 inputs, no data loss or timeouts. Of these, 56 produced export warnings for retained source data. The slowest input took 709 ms. |
+
+### Remaining compatibility limits
+
+- Undeclared or mislabeled legacy character sets cannot always be identified.
+  Charset support depends on the browser's TextDecoder, with explicit
+  ISO-8859-1 handling. The importer does not read MIME wrapper charset
+  declarations. Ambiguous folding or continuation syntax can require access
+  to the original file.
+- Malformed payloads, unknown transfer encodings, external MIME references,
+  and unsupported legacy property forms can remain in a 3.0 or 4.0 export
+  for recovery. Other readers may ignore them. A referenced MIME attachment
+  is unavailable when the file contains only the reference.
+- The editor exposes the standard number of N and ADR components. Overflow
+  remains in the retained property. Embedded AGENT contacts are preserved
+  as values and are outside independent contact editing or version
+  conversion.
+- The 20 MiB import limit, property and line limits, and embedded photo
+  export limit still apply. Verification covers the model and wire values.
+  Behavior in third-party address books remains unverified.
+
+## Publication blocker fixes — 08/12/2026
+
+Both data-preservation blockers from the initial verification are **fixed**.
+
+1. **DUP-5, COR-4 — Fixed.** Merge assigns separate names when source cards
+   reuse a property group for different data. Phone numbers keep their labels,
+   custom fields, and other linked properties. The regression test for
+   identical cards with renamed phone groups keeps one copy. The export
+   check detects moved group members.
+2. **COR-15, COR-16, QUAL-2 — Fixed for the reported export cases.** vCard
+   3.0 and 4.0 export preserve comma-separated name, address, and nickname
+   values and parameters on primary text fields, including `LANGUAGE`.
+   Structured edits keep untouched components. The export check detects lost
+   parameters and list values changed to a literal comma. [RFC 6350](https://www.rfc-editor.org/rfc/rfc6350.html)
+
+| Follow-up check | Result |
+| --- | --- |
+| `npm.cmd run verify` | 1,604 assertions passed, including 25 new regression assertions. |
+| `npm.cmd run build` | Build passed, 176 modules transformed. |
+| `node scripts/verify-vcard-roundtrip.mjs` | 28 round trips over 14 files, 0 differences. |
+| `node scripts/fuzz-parser.mjs` | 1,000 inputs, seed `c0ffee`, 0 failures. Slowest input took 1,108 ms, below the 2 s watchdog. |
+| `node --expose-gc scripts/random-undo-test.mjs` | 8 seeds, 500 operations per seed, 101,684 assertions passed and 0 failed. |
+
+Follow-up verification covered the application model, file store, and wire
+output. Destination address books were outside this run.
+
+## Pre-release verification — 08/12/2026
+
+This initial review found two publication blockers, both resolved in the
+follow-up above. The review covered all 92
+numbered findings in the historical sections and used the current working tree,
+including changes already present at the start.
+
+### Executed checks
+
+Environment was Windows PowerShell, Node 26.13.0, npm 11.20.0, and Vite 8.3.6.
+PowerShell's execution policy blocked `npm.ps1`, so the npm commands used
+`npm.cmd`. A second clean install hit a Windows file lock while Vite was
+running. After the verification servers stopped, the clean install and audit
+both completed successfully.
+
+| Check | Result |
+| --- | --- |
+| `npm.cmd ci` and `npm.cmd audit` | 40 packages installed, 41 audited, 0 reported vulnerabilities. |
+| `npm.cmd run verify` | 1,579 passed, 0 failed. Ten new assertions reproduced defects before their fixes. |
+| `npm.cmd run build` | 176 modules transformed. The build emitted the app, its analysis worker, `LICENSE`, and `THIRD-PARTY-NOTICES.md`. |
+| `node scripts/verify-vcard-roundtrip.mjs` | 28 round trips over 14 files with zero reported differences. This includes 13 tracked fixtures and the local synthetic 5,000-contact fixture. `broken.vcf` retained all 13 detected cards. |
+| `node scripts/fuzz-parser.mjs` | 1,000 deterministic inputs, seed `c0ffee`. Zero crashes, watchdog timeouts, export changes, output injections, prototype pollution reports, or checker exceptions. Slowest input took 399 ms. |
+| `node --expose-gc scripts/random-undo-test.mjs` | 8 seeds (`c0ffee` and `1` through `7`), 500 operations each. 101,684 assertions passed, 0 failed. The two heap probes retained about 1.2–1.3 MB and 20.6–20.7 MB respectively. These are Node heap deltas for the probe workloads. |
+| Chrome 158.0.8127.108, Playwright | Nine production smoke scenarios passed. They covered response headers and CSP order, worker import and search, partial selection, menu and modal focus, Compare opening, keyboard move and undo, full download and its wire bytes, a 5,000-contact virtualized list, oversized-file alerts, duplicate scanning with an inner confirmation dialog, and embedded and linked photo handling. The main smoke run recorded zero browser errors or off-origin requests. The photo check observed no request to the linked image. A separate Chrome run loaded a fixture through the development server and inspected its CSP header. |
+
+### Finding-by-finding review
+
+Each row covers the cited IDs. The evidence includes source and caller
+inspection, the executed suites above, and targeted browser or Node probes.
+Browser coverage applies to the exercised paths.
+
+| Historical IDs | Current evidence and disposition |
+| --- | --- |
+| SEC-1, SEC-6 | Observed the development CSP response header. Observed the production fallback before the script and the preview CSP with `frame-ancestors 'none'`, `nosniff`, and `no-referrer`. Production allows same-origin scripts and workers, blob images, and inline style attributes for virtual rows. Frame protection depends on the HTTP header. [MDN on frame-ancestors](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/frame-ancestors) |
+| SEC-2, SEC-3 | Settings load accepts only known settings and the supported drag actions. Writer checks covered CR escaping and card-boundary handling. Source inspection found no raw HTML rendering or clickable input-controlled links in the contact views. Contact bytes enter through the file picker and are processed locally. |
+| SEC-4, SEC-5 | Browser import rejects files above 20 MiB before reading, parser and checker bound text and line counts, and cards are capped at 10,000 properties. Oversized photo output produces an export difference. Photo preview and upload require supported image signatures and readable dimensions, cap input at 10 MiB and 40 megapixels, and request resized bitmaps. This review fixed the missing warning when a nested card begins after a card crosses its property cap. |
+| COR-1, COR-2, COR-6, COR-8, COR-10, COR-12, COR-15–COR-22 | Verified card recovery, parameter quoting, 2.1 FN warnings, fallback names, truncated quoted-printable, escaped names, modeled text decoding, charset conversion, BOM handling, and retention of multipart ORG and overflow components. This review fixed soft breaks after a quoted encoding parameter. See the follow-up for structured-name and primary-field parameter fixes. |
+| COR-3, COR-7, COR-13, COR-14 | Verified non-base64 data URI conversion, quoted TYPE handling, preserved extension parameters on list and custom fields, and export defaults for partial contacts. This review fixed escaped URI punctuation in URL output and non-HTTP photo URI conversion. |
+| COR-4, COR-5, COR-9, COR-11 | Verified merge union of typed and labeled values, selection pruning on a single move, selection retention on a cancelled drop, and grouped UID detection. The grouped merge finding below extends the historical cases. |
+| COR-23–COR-28 | Verified the reported trunk-prefix, IDD, country-length, dialing-convention and São Tomé and Príncipe cases with the core assertions and phone fixtures. International normalization remains table-driven. |
+| COR-29–COR-36 | Verified vendor attribution, date validation, anniversary duplicates and 3.0 fallback spelling, Apple placeholder years, reduced birthdays, photo cap consistency, invalid signatures, embedded URIs, and later usable images. |
+| DUP-1–DUP-10 | Verified weak shared-email behavior, grouped and case-sensitive UIDs, UID and media conflict choices, list metadata, deterministic tie-breaking, duplicate-ID warnings, name-only matching and phone-tail constraints. This review fixed silent loss of raw structured fields during identical checks and merge. The follow-up fixed the remaining DUP-5 property group collision. |
+| ST-1–ST-7 | Verified download confirmation before close, saved-revision restore, collision-safe moves, cloning of editor input, fresh sub-item IDs, clearing pending dialogs on undo/redo, and same-file drop reporting. ST-4 remains partial because snapshots and store readers still share live object references. |
+| PERF-1–PERF-6 | Verified candidate bucket caps, direct field comparison, reads in batches of two, set-based drop membership and history limits. Compare can search past crowded buckets. The history budget estimates retained contact payload and preserves a nearest undo/redo step. |
+| PERF-7–PERF-12 | Chrome mounted fewer than 100 contact rows for 5,000 contacts. Source inspection verified panel-owned selection, revision-keyed counters, worker scheduling, thumbnail reuse for unchanged photo lines, and cached search strings. A contact revision still recomputes file-wide counters. |
+| QUAL-1–QUAL-5, QUAL-7 | Verified photo MIME comparison, targeted output syntax checks, saved-revision map deletion on explicit close, UID fallback, order-insensitive custom field comparison, and blocking the download on a failed check even without a callback. QUAL-2 remains partial because the checker can share the parser's interpretation of exported data. |
+| QUAL-6, QUAL-8–QUAL-16 | Verified the shared dialog and popover actions, top-only Escape handling, sibling file chip buttons, a keyboard move path, input names, contrast, partial selection, and exposed toggle state. Chrome checked focus entry, trapping and restoration on the file check dialog. The palette calculates 4.50:1 for faint text on the raised panel and 4.94:1 for warning text on the warning tint over that panel. |
+| QUAL-17–QUAL-21 | Verified visible file load errors and resetting the picker, export feedback, duplicate scan and conflict error states, Compare error handling and the indexed keys for repeated phone rows. Browser error-path coverage included the oversized-file rejection. |
+
+### Original publication blockers (fixed)
+
+1. **Group names can collide during a merge (DUP-5, COR-4).** Two contacts
+   used `item1` for different phone numbers, Apple labels and `X-TEAM`
+   values. Their merge exported both sets under one `item1`, changing the
+   links between fields. The export check flagged the result, but the merge
+   had already changed the open file. Group links need to survive across
+   contacts that use the same group name for different data.
+2. **Some valid field data changes without an export warning (COR-15,
+   COR-16, QUAL-2).** In a vCard 4.0 probe, `N:Doe;Mary,Ann;;;` became
+   `N:Doe;Mary\,Ann;;;`, changing a list of given names to one string
+   containing a comma. `NOTE;LANGUAGE=fr:Bonjour` also lost its language
+   parameter. The export check returned `ok: true` with zero differences.
+   The data model needs to preserve the distinction between list separators
+   and literal commas, and retain parameters on primary text properties.
+   [RFC 6350](https://www.rfc-editor.org/rfc/rfc6350.html)
+
+### Other limitations
+
+- Static hosting was not tested. The intended host must send the preview
+  security headers for embedding protection and equivalent response policy.
+- Undo snapshots still rely on immutable store readers. Normal edit and
+  copy paths were checked. The retained-payload budget is approximate, the
+  recommended open-file count is advisory, and live files and transient
+  worker copies are outside the history budget.
+- Duplicate scans may miss matches in capped buckets. Compare searches
+  beyond the cap, so heavily shared data can still increase worker time.
+  No maximum-load browser memory or latency guarantee was verified.
+- The export syntax check is targeted. It can preserve inherited malformed
+  properties. Destination address books, other browser engines, and a full
+  accessibility audit were outside the executed checks.
+
+Dependency review matched the lockfile to installed SortableJS 1.15.7,
+Svelte 5.57.0, Vite 8.3.6, and the Svelte Vite plugin 7.3.1. The production
+source-map inspection located bundled SortableJS and Svelte code, and the
+build includes Vite's modulepreload code. The distribution includes the
+existing MIT notices. The audit result reflects registry advisories at the
+time of the run.
+
+## Personal-use follow-up
+
+The verification results and version-specific observations below are historical. The follow-up corrected the behavior covered by SEC-4/5, COR-6/10/13/32/35/36, ST-1, PERF-1/3/6/7/10/11, and QUAL-2/11/18. The core suite now checks those cases with targeted inputs. Compare and Clean up search beyond crowded candidate batches. The duplicate dialog warns when its bounded scan may miss a match.
+
+The COR-10 proposal to omit a derived `FN` was superseded. The app writes the display name on 3.0 and 4.0 export because both formats require `FN`. Export checks also report photos omitted due to size. Closing after a full export requires confirmation that the browser saved the file.
+
 Verification (run from the project root on 2026-11-22):
 - `npm.cmd run verify` — PASS: 1378 passed, 0 failed.
 - `npm.cmd run build` — PASS: vite v8.3.6, 175 modules transformed, built in 3.00s; `dist/index.html` 0.80 kB, `dist/assets/index-JOTr3q5E.css` 50.64 kB (gzip 7.02 kB), `dist/assets/index-C-ddY2_f.js` 285.13 kB (gzip 88.91 kB).
@@ -79,7 +285,7 @@ COR-36 | Low | `src/lib/media-fields.js:240-269`, `src/lib/media-fields.js:325-3
 
 ## Duplicate, merge and cleanup logic
 
-The original findings are in the [audit snapshot](https://github.com/Catalyst126/vcf-manager/blob/a556191/AUDIT.md#duplicate-merge-and-cleanup-logic). The core verification script covers the matching rules, merge results, and bulk merge restrictions. The browser check covered required merge choices and the resulting vCard download.
+The core verification script covers the matching rules, merge results, and bulk merge restrictions. The browser check covered required merge choices and the resulting vCard download.
 
 DUP-1 | High | Shared email across different names could trigger destructive cleanup. | Treat the pair as weak, prioritize strong candidates, and require opt-in for weak cleanup. | fixed
 DUP-2 | Med | Matching missed grouped UIDs. | Read grouped UIDs and reject a pair when both UIDs differ. | fixed
@@ -153,3 +359,47 @@ QUAL-18 | Med | `src/components/FilePanel.svelte:74-96,98-102`, `src/components/
 QUAL-19 | Med | `src/components/DuplicatesModal.svelte:24-30,56-66`, `src/components/FilePanel.svelte:246-255` | Errors are turned into a "no duplicates" answer: `safeGroups` catches any exception and returns `[]`, so the dialog says "No duplicate contacts found." and the menu says "0 groups"; `findMergeConflicts` catches to no conflicts, so a merge then proceeds with every default (losing a photo/birthday per DUP-6) with no warning. | Surface the error, disable the merge/bulk buttons, and do not present an empty result as a successful scan. | fixed
 QUAL-20 | Low | `src/components/CompareModal.svelte:18-19,39-44`, `src/components/ContactCompare.svelte:15-18` | Compare work is unguarded: `compareForCleanup`/`compareTwoFiles` run in reactive statements with no try/catch (a throw blanks the dialog) and `createFileFromContacts` in `createCleaned` has none either. | Wrap the comparison and file creation, show a message, and keep the dialog usable. | fixed
 QUAL-21 | Low | `src/components/PhoneNormalizeModal.svelte:129` | The keyed each uses `row.contactId + '|' + row.before`; a contact with the same number twice produces duplicate keys, which Svelte throws on, blanking the dialog. Reachable after a merge (ST-5) or a file that repeats a TEL. | Add the row index or the tel item id to the key. | fixed
+
+## Midnight Atlas follow-up
+
+### Responsive layout
+
+The file header forced the search, group filter, count, export, and file actions onto one line. Contact metadata could also exceed its row, and the global toolbar could exceed the page at 800 px. The file header and toolbar now wrap in control order. Contact metadata can shrink, and narrow popovers anchor to their bar. The 320 px minimum panel width keeps the existing side-by-side strip scrollable when the panels need more room.
+
+At 1,024 px with three side-by-side files, the old strip extended to 1,291 px and some controls crossed column boundaries. The fixed strip measures 1,024 px. Across 35 combinations of the five widths (800, 1,024, 1,280, 1,366, and 1,920 px), one through four files, and both applicable layouts, failed bounds checks fell from 16 configurations to zero. The fixed checks covered both cleared and active selections. Sixty keyboard menu checks exercised focus, Escape, focus restoration, and placement. The browser also checked Settings at 800 px, drag and drop, export, and the dialogs. The minimum across 2,143 rendered text contrast checks was 4.57:1. Chrome recorded zero console errors, CSP violations, or unexpected requests.
+
+### Rapid-scroll profiling
+
+Chrome tracing over 80 rapid jumps showed the themed scroller's solid fill increased raster tasks from about 1,898 to 2,502. The original and themed builds both recorded 79 layouts, 79 style recalculations and 2,535 paint events. Moving the fill to the parent reduced the task count but raised cumulative raster time to about 1,960 ms in the fixed build, compared with about 610 ms with the fill on the scroller. Cumulative raster time sums work from multiple threads. Removing the shell or toolbar gradient, or changing the native control colour scheme, left the task count essentially unchanged.
+
+`VirtualList.svelte` now uses one row observer per list. Its border-box measurements avoid the previous per-row geometry reads. For rows at the estimated height the window is calculated directly, and variable-height rows still use measured offsets. A traced jump run went from 2,373 observer constructions, callbacks, and row geometry reads to zero constructions, 79 callbacks, and zero geometry reads during scrolling. The fix retains the solid list fill. The full fixture kept 38 px collapsed rows, and a narrow expanded row measured 558 px with the following row positioned exactly 558 px below it.
+
+Median work over three traced runs per build, in milliseconds:
+
+| Work | Original | Midnight Atlas before fix | After fix |
+| --- | ---: | ---: | ---: |
+| Main-thread script | 894 | 966 | 881 |
+| Layout | 377 | 403 | 412 |
+| Style recalculation | 143 | 192 | 171 |
+| Paint | 269 | 289 | 268 |
+| Cumulative raster | 325 | 610 | 608 |
+
+### Production benchmark and checks
+
+Headless Chrome 158 at 1,366 × 768 px ran six alternating measured trials per build after one warm-up per build. Each trial used the same `examples/test-5000.vcf`, an 80-frame end-to-end jump sequence, and an 80-frame sequence advancing 40 px per frame. GPU rasterization was unavailable in this environment. Tracing was off during timing.
+
+| Metric | Original | Midnight Atlas before fix | After fix |
+| --- | ---: | ---: | ---: |
+| Jump frames over 25 ms, median (range) | 19 (18–33) | 26.5 (25–45) | 22 (21–23) |
+| Jump frame interval, p95 (ms) | 33.40 | 33.40 | 33.40 |
+| Gradual frame interval, p95 (ms) | 16.75 | 16.80 | 16.80 |
+| Open 5,000 contacts (ms) | 897.01 | 901.19 | 900.23 |
+| Search (ms) | 38.80 | 37.65 | 35.10 |
+| Select a row (ms) | 24.05 | 21.40 | 23.85 |
+| Open the editor (ms) | 35.30 | 36.30 | 38.45 |
+| Save an edit (ms) | 54.80 | 55.35 | 54.50 |
+| Scan for duplicates (ms) | 296.55 | 296.15 | 300.20 |
+
+Every fixed run had fewer slow jump frames than every pre-fix Midnight Atlas run. Five of six original runs had 20 or fewer slow jump frames, so the fixed build still has a small rapid-jump penalty against the original in this sample. The median p95 matched the original and the gradual frame interval differed by 0.05 ms. The measured toolbar, panel header, viewport, row, and track bounds matched at this desktop size.
+
+`npm run verify` passed all 1,604 checks, and `npm run build` passed. The browser and timing results cover this Chrome and hardware configuration.

@@ -2,19 +2,15 @@
 
 ## Supported versions
 
-The latest release line, **0.19.x**, receives security fixes. Older versions are not supported.
+Security fixes target the **0.20.x** release line, starting with [v0.20.0](CHANGELOG.md#v0200).
 
 ## Reporting a vulnerability
 
-Please report suspected vulnerabilities privately through GitHub's private vulnerability reporting:
-
-https://github.com/catalyst126/vcf-manager/security/advisories/new
-
-Do not open a public issue for a suspected vulnerability. Include the version, steps to reproduce, the affected file or field, and any proof-of-concept `.vcf` (remove real contact data first).
+Use [GitHub private vulnerability reporting](https://github.com/Catalyst126/vcf-manager/security/advisories/new) for suspected vulnerabilities. Include the app version, browser version, reproduction steps, and the affected feature. If an example file is needed, attach a minimal `.vcf` with synthetic contact data. Keep vulnerability details and contact files out of public issues.
 
 ## Scope
 
-This is a client-side, local-only app. In scope: parsing and rendering of untrusted `.vcf` files, file and field handling, exported output, and the local preview server's headers. Out of scope: the absence of a server (there is none), network attacks (the app makes no network calls), and vulnerabilities in your browser or operating system.
+Report issues involving vCard import, rendering, editing, export, bundled dependencies, or the security headers and fallback policy. Report issues in a browser or operating system itself to that project's security team.
 
 ## Response
 

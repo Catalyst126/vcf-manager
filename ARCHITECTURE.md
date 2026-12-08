@@ -1,15 +1,14 @@
-# Architecture — Local vCard Manager
+# vCard Manager architecture
 
-This doc is for whoever (or whichever LLM) touches this code next. It explains
-the data model, why things are built the way they are, where the spec was
-deviated from and why, and what's genuinely untested. Read this before
-changing `src/lib/`.
+This document describes the contact data model, module boundaries, design
+decisions, and test coverage. Read it before changing `src/lib/`.
 
 ## What this is
 
 A Vite + Svelte 5 single-page app for viewing, editing, and moving contacts
-between vCard (`.vcf`) files, entirely client-side. No backend, no build-time
-or runtime network calls, no analytics. `npm run dev` and it works offline.
+between vCard (`.vcf`) files, entirely client-side. After installing
+dependencies, you can build and serve the app locally without internet
+access. Contact files stay in the browser.
 
 Per-version notes live in `CHANGELOG.md`; future version notes go into
 `CHANGELOG.md` only, never into `README.md`.
@@ -103,6 +102,9 @@ src/
     vcard-parser.js   Text -> internal contact model. See "Parser" below.
     vcard-writer.js   Internal contact model -> vCard 3.0 (default) or 4.0
                        text. See "Writer" below.
+    analysis.js       Sends analysis requests to the local Web Worker.
+    analysis.worker.js  Runs import, export checks, duplicate scans,
+                       comparisons, and thumbnail generation off the UI thread.
     vcard-check.js     Read-only import checks: BOM-based byte decoding,
                        structural scan of raw text (missing VERSION/FN/N,
                        unknown versions, stray BEGIN/END, QUOTED-PRINTABLE or
@@ -235,7 +237,7 @@ src/
                          <ContactEditor>, raw-source toggle. Expands photos
                          into a Blob URL only while open, and revokes it on
                          collapse/destroy.
-    ContactEditor.svelte  The inline edit form. Owns its own draft (a
+    ContactEditor.svelte  The contact edit form. Owns its own draft (a
                            structuredClone of the contact) until Save. Also
                            owns the birthday/photo controls: validation, the
                            No year flag, canvas resize + JPEG encode, and
@@ -248,39 +250,37 @@ scripts/
   verify-core-logic.mjs  Regression check for everything in src/lib. Run via
                           `npm run verify`. No DOM, no Svelte compiler needed
                           — plain Node against the store/parser/writer.
-examples/
-  sample.vcf          Mixed 2.1/3.0/4.0 fixture for manual testing.
-  groups.vcf         CATEGORIES fixture: ungrouped, single/many groups,
-                      escaped comma, property prefix, duplicate case.
-  duplicates.vcf     Duplicate fixture: exact copies, shared email, name and
-                      phone, note conflict, chained group, and non-matches
-                      (different UIDs, empty names, name-only opt-in pair).
-  media.vcf          Birthday/photo fixture: every accepted date form, an
-                      unusual birthday, 2.1/3.0/4.0 embedded photos, a grouped
-                      photo, a link, invalid base64, and an SVG.
-  vendors.vcf        Vendor-field fixture: Apple, Android, Microsoft, unknown
-                      X- fields, X-__proto__, and standard fields that must
-                      never be listed.
-  phones.vcf         Phone fixture: national/international formats, 00
-                      prefixes, tel: values, extensions, letters, short codes,
-                      USSD codes, pause characters, and a labeled phone.
-  vcard4.vcf         vCard 4.0 fixture: PREF=1, TEL tel: URIs, a data-URI
-                      photo, KIND/MEMBER/ANNIVERSARY/GENDER, CJK text and an
-                      emoji grapheme cluster that must fold safely.
-  broken.vcf         Deliberately broken fixture: missing/unknown VERSION,
-                      missing FN/N, stray BEGIN/END, a nested BEGIN, a line
-                      without a colon, 4.0 QUOTED-PRINTABLE/CHARSET, a
-                      replacement character, duplicate UIDs, and KIND:group.
 ```
+
+## Test fixtures
+
+The files in [examples/](examples/) contain synthetic contacts. Some phone values are intentionally invalid. Keep personal exports and backups outside the repository.
+
+| Fixture | Coverage |
+| --- | --- |
+| [sample.vcf](examples/sample.vcf) | Mixed vCard 2.1, 3.0, and 4.0 cards, including a card with a UID. |
+| [no-uid.vcf](examples/no-uid.vcf) | Three contacts without UIDs for testing missing-UID repair. |
+| [compare-alpha.vcf](examples/compare-alpha.vcf), [compare-beta.vcf](examples/compare-beta.vcf), [compare-gamma.vcf](examples/compare-gamma.vcf) | Alpha contains original contacts and two contacts from each reference file. Use the trio for cleanup and any pair for contact comparison. |
+| [groups.vcf](examples/groups.vcf) | Ungrouped contacts, single and multiple categories, escaped commas, a property prefix, case variants, and repeated `CATEGORIES` lines. |
+| [duplicates.vcf](examples/duplicates.vcf) | Exact copies, shared emails, name-and-phone matches, a note conflict, a chained group, and cases with different UIDs, empty names, or names that match only when name-only matching is enabled. |
+| [media.vcf](examples/media.vcf) | Supported birthday forms and an unusual date-time, embedded photos in legacy and data URI formats, a grouped photo, a remote URL, invalid base64, and SVG rejection. |
+| [vendors.vcf](examples/vendors.vcf) | Apple, Android, Microsoft, and unknown `X-` fields, including `X-__proto__`, plus standard fields excluded from cleanup. |
+| [phones.vcf](examples/phones.vcf) | National and international formats, `00` prefixes, `tel:` values, extensions, letters, short codes, USSD codes, pause characters, and a grouped Apple label. |
+| [apple-export.vcf](examples/apple-export.vcf) | Standard and custom Apple labels, labels with punctuation or no usable text, a 1604 birthday, repeated and conflicting anniversary dates, and a `__proto__` group. |
+| [vcard4.vcf](examples/vcard4.vcf) | `PREF=1`, `tel:` URIs, a data URI photo, `KIND`, `MEMBER`, `ANNIVERSARY`, `GENDER`, and line folding with CJK text and an emoji sequence. |
+| [broken.vcf](examples/broken.vcf) | Missing or unknown `VERSION`, missing `FN` or `N`, stray or nested card markers, a line without a colon, legacy encoding parameters in 4.0, a replacement character, duplicate UIDs, and `KIND:group`. |
 
 ## Parser (`vcard-parser.js`)
 
 The local parser handles vCard 2.1, 3.0, and 4.0. It unfolds lines, reads
 quoted parameters, decodes quoted-printable values using their declared
 charset, and handles escaped separators in structured fields like `N` and
-`ADR`. It retains original property lines for extra `N` or `ADR` components
-and multi-part `ORG` values. A missing `FN` gets a display name for the UI.
-The writer omits that generated name from the export.
+`ADR`. It accepts bare fields such as `TEL:555-0123`. It retains original
+property lines for extra `N` or `ADR` components and multi-part `ORG` values.
+A missing `FN` gets a display name. The writer
+uses it to supply the required `FN` in 3.0 and 4.0 exports, including edits
+to the name. The parser also retains earlier occurrences of modeled scalar
+properties when the editor presents the last value.
 
 The parser keeps unrecognized parameters on phone, email, URL, address,
 and custom-field entries. Unmodeled properties such as `BDAY`, `PHOTO`,
@@ -320,22 +320,21 @@ The 4.0-specific rules are deliberately small and testable:
 - Going back to 3.0, a data-URI photo from a 4.0 source becomes
   `PHOTO;ENCODING=b;TYPE=<MIME>:`.
 
-For anything captured in `unknownLines` at parse time, it re-emits that
-line (through the same folding pass). PHOTO and the two invalid 4.0
-parameters are the only properties it rewrites for version conversion;
-everything else — `LABEL`, `MAILER`, `CLASS`, `NAME`, `PROFILE`, `AGENT`,
-`UID`, `KIND`, `MEMBER`, `ANNIVERSARY`, `GENDER`, and every other property
-the app doesn't model — generally passes through. The writer omits
-malformed structural markers and oversized PHOTO payloads. See deviation #3
-below.
+The writer folds and re-emits most lines in `unknownLines`, including
+`UID`, `KIND`, `MEMBER`, and `GENDER`. Version conversion rewrites photo
+encoding, maps `ANNIVERSARY` to `X-VCARD-MANAGER-ANNIVERSARY` in 3.0, and
+removes legacy encoding parameters in 4.0. For supported contact fields, a
+3.0 export retains numeric preference ranks in `X-VCARD-MANAGER-PREF`.
+The parser reads both extensions back. Other contact apps may ignore them.
+The writer omits malformed structural markers and oversized photo payloads.
+See deviation #3 below.
 
 `npm run verify` pins SHA-256 hashes for selected vCard 3.0 fixture exports.
 
-Items that carry a label are written as a pair with a freshly numbered group
-(`item1.TEL` immediately followed by `item1.X-ABLabel:`), so the label
-survives a round trip and two merged contacts that both used `item1` cannot
-cross-wire their labels. Custom-field group prefixes are renumbered the same
-way.
+The writer emits a labeled field and its `X-ABLabel` with the same group
+prefix. It preserves existing property groups and reserves their prefixes
+before numbering new groups. Custom fields with the same prefix stay
+grouped on export.
 
 The parser also exports CATEGORIES-line recognition/parsing helpers, and the
 writer exports `formatCategoriesLine()`. `categories.js` uses those helpers,
@@ -566,8 +565,9 @@ module-level counter in `file-state.js` — not a per-file `+1`. A token
 therefore identifies exactly one state of one file and never repeats, which
 is what lets undo restore an old token safely.
 
-`isDirty(file)` is `file.revision !== file.savedRevision`, and `dirtyFiles`
-is a derived store with the ids of the open files where that is true:
+`isDirty(file)` is `file.revision !== file.savedRevision`. `dirtyFiles`
+also includes files with an export awaiting download confirmation for the
+current revision.
 
 - An opened file and a new empty file are born clean (`savedRevision` is set
   to the revision they were created with).
@@ -579,25 +579,20 @@ is a derived store with the ids of the open files where that is true:
   when something actually changed (a no-op group operation leaves the file
   clean). A future rename must bump it too; no rename operation exists today.
 - Selection, filters, layout and settings never touch `revision`.
-- `exportOpenFile()` (in `export-file.js`) builds a plan, re-parses the text
-  it is about to write (`export-check.js`), and only then starts the download
-  and calls `markExported(fileId)`, which sets `savedRevision = revision`.
-  When the check finds a difference, the download does **not** start, the
-  file stays dirty, and the plan goes to the caller's `onDifferences`
-  callback, which opens `ExportCheckModal` ("Download anyway" / "Cancel").
-  The browser cannot confirm that a download finished, so **"saved" means
-  "the export was started"**, not "the file reached the disk".
+- The worker builds and checks the export plan. A difference opens
+  `ExportCheckModal` before any download. A full download records the
+  revision in the plan as exported and waits for the user to confirm the
+  file reached disk. A plan for an older revision leaves subsequent edits
+  unsaved.
 - Export of selected contacts (v0.14.0) follows the same check-and-pause
   path but never changes savedRevision. It is a partial copy, not a save of
   the open file.
 
 The UI shows a dot on a dirty file's toolbar chip (tooltip "Unsaved changes")
 and an "Unsaved changes" label beside its Export button. `requestCloseFile()`
-asks first for a dirty file through the `pendingClose` store and
-`CloseConfirm.svelte` (Export first / Close without saving / Cancel); a clean
-file closes immediately, as before. `routes/index.svelte` registers a
-`beforeunload` listener while any file is dirty and removes it on destroy, so
-leaving the page prompts only when there is something to lose.
+prompts for dirty files and current exports awaiting confirmation. The page
+also warns before unloading while there are unsaved or unconfirmed changes,
+or while an edit draft is open.
 
 ## History and undo
 
@@ -766,16 +761,16 @@ duplicates" hides a group for the current dialog session only.
 passes selection state to each mounted row. For filtered lists over 200
 contacts, the list mounts only the rows within and near the viewport. It
 estimates unmeasured row heights and measures mounted rows when they resize.
-Finding rows to mount still walks the filtered list.
+Finding rows to mount still walks the filtered list. The editor is a separate
+dialog mounted by the panel, so scrolling does not discard its draft.
 
-`FilePanel.svelte` creates one `SortableJS` instance per panel, all sharing
+`FilePanel.svelte` creates one `SortableJS` instance per list track, all sharing
 `DRAG_GROUP` so any panel can be a source or target for any other. Key
 detail: **SortableJS is only used for the drag gesture and for knowing what
 was dropped where** (`evt.item.dataset.contactId`, `evt.from`/`evt.to`
-`data-file-id`). The moment `onAdd` fires, the handler calls
-`evt.item.remove()` immediately, deleting the DOM node SortableJS just
-inserted, and does the actual copy/move purely through `file-state.js`.
-Svelte then re-renders the real row from the store update.
+`data-file-id`). In `onAdd`, the handler replaces the source clone with
+the original Svelte row, then applies the copy or move through
+`file-state.js`. This leaves Svelte in control of both lists.
 
 If the dragged row belongs to an active multi-selection in its source file,
 the whole selection moves/copies together (checked via `selection` at drop
@@ -792,24 +787,24 @@ mode.
    used.** The spec's technical notes suggested it. Instead, every panel
    uses `pull:'clone'` unconditionally, and the actual copy vs. move vs. ask
    decision happens in JS against the `file-state.js` store, with the
-   SortableJS-inserted DOM node deleted on every drop so Svelte's own
-   re-render is the only thing that ever puts a row in the DOM. This avoids
+   original row restored after every drop so that Svelte owns rendering
+   the results of the store change. This avoids
    two rendering systems (SortableJS's manual DOM mutation and Svelte's
    virtual-DOM-free reactivity) fighting over the same list, which is a
    known source of subtle bugs in Svelte+SortableJS integrations.
 
-3. **Unmodeled properties are passthrough, with two explicit 4.0
-   conversions.** The spec's 3.0-only rule (e.g. `ENCODING=b` not
+3. **Unmodeled properties usually keep their original syntax.** The spec's
+   3.0-only rule (e.g. `ENCODING=b` not
    `ENCODING=BASE64`) is enforced for every field the app models. For fields
    it doesn't model, `unknownLines` preserves the *data* by re-emitting the
    original line — but if that line used 2.1- or 4.0-specific parameter
    syntax, that syntax survives too. Fully normalizing arbitrary unmodeled
    properties would mean understanding every vCard property that exists,
-   which isn't a "thin serializer" anymore. The two deliberate exceptions
-   are PHOTO (3.0 `ENCODING=b` ↔ 4.0 `data:` URI, because the two versions
-   spell embedded bytes differently) and 4.0 export of
-   `ENCODING=QUOTED-PRINTABLE` / `CHARSET` (decoded and removed, because 4.0
-   forbids both). Other properties such as `LABEL`, `MAILER`, `CLASS`,
+   which isn't a "thin serializer" anymore. The writer converts PHOTO between
+   3.0 `ENCODING=b` and 4.0 `data:` URI, and removes legacy quoted-printable
+   encoding and `CHARSET` for 4.0 export. A 3.0 export preserves
+   `ANNIVERSARY` in a readable extension, which the app restores on 4.0 export.
+   Other properties such as `LABEL`, `MAILER`, `CLASS`,
    `NAME`, `PROFILE`, and `AGENT` retain their unfolded text. The writer
    applies its own line folding when emitting them.
 
@@ -828,8 +823,8 @@ mode.
 
 - **Browser checks are run case by case.** The repository includes Node
   verification scripts and a production build check. The browser smoke
-  test exercised import, scrolling a 5,000-contact file, filtering, the
-  Check file dialog, and a selected-contact download.
+  test exercised import, scrolling a 5,000-contact file, editing, drag-and-drop,
+  the Check file dialog, and full and selected downloads.
 - **The import and export checks use the project's own parser.** They
   look for missing/unknown fields, invalid 4.0 syntax, stray BEGIN/END,
   duplicate UIDs, decoding damage, and writer/re-parse differences. A defect
@@ -842,11 +837,9 @@ mode.
   editor's `normalizeCustomKey`) but are left as originally cased if never
   edited. A file with both `X-abLabel` and `X-ABLABEL` from different
   sources would show as two distinct custom fields, not merged.
-- **The duplicate dialog's interactions are not browser-automated.** Group
-  finding, conflict defaults, merge building, and all three store mutations
-  are covered by `npm run verify`; the modal's layout, radio/select wiring,
-  confirmations, and the "Not duplicates" hiding are reviewed but were not
-  clicked through by an automated browser test.
+- **Duplicate scans cap crowded candidate buckets.** The dialog reports
+  when that limit may hide a match. The two-file Compare and Clean up views
+  can search past the cap.
 - **Phone normalization is offline-only.** The calling-code table was written
   without internet access and was not checked against the ITU E.164 list.
   Countries whose trunk prefix was uncertain are stored as `null`, so they
@@ -855,17 +848,11 @@ mode.
   are covered by `npm run verify`. The dialog was also clicked through once in
   the built app (scope, country filter/select, both options, preview table,
   skipped groups, Apply, undo/redo, Escape), but there is no automated UI test.
-- **The unsaved-changes warning is not browser-verified.** `isDirty`,
-  `dirtyFiles`, token uniqueness, "export makes it clean", the re-edit case,
-  and the whole request/cancel/confirm close flow are covered by
-  `npm run verify`. The chip dot, the "Unsaved changes" label, the modal's
-  three buttons, and the `beforeunload` prompt itself were reviewed and
-  compiled but not clicked through in a real browser.
 
 ## How to verify a change
 
 ```
-npm install
+npm ci
 npm run verify   # fast, no browser — run this after touching src/lib/
 npm run build    # catches Svelte/compile errors across all components
 npm run dev      # manual check in an actual browser
@@ -874,6 +861,27 @@ npm run dev      # manual check in an actual browser
 `scripts/verify-core-logic.mjs` is meant to be extended, not treated as
 fixed. If you add a new `file-state.js` function or change parser/writer
 behavior, add a `check(...)` for it in the matching section.
+
+## Build and serve
+
+```sh
+npm ci
+npm run build
+npm run preview
+```
+
+In Windows PowerShell, use `npm.cmd` in place of `npm`. The build writes
+the static app, licence, and third-party notices to `dist/`. Preview
+serves that directory at `http://127.0.0.1:4173`. Run `npm run start` to
+build and start preview in one command. The local development server
+uses `http://127.0.0.1:5173`. Both bind to loopback and require their
+configured port to be free.
+
+For static hosting, serve the contents of `dist/` from the site root over
+HTTP or HTTPS. Browsers restrict direct module loading from `file://`.
+The built page includes a fallback Content Security Policy. For hosts
+that support custom headers, see the preview headers in [vite.config.js](vite.config.js).
+The header policy adds `frame-ancestors 'none'` to block embedding.
 
 ## Build order (for context)
 
