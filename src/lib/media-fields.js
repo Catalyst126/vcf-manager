@@ -13,12 +13,11 @@ import {
 } from './vcard-parser.js'
 import { formatBirthdayLine, formatPhotoLine } from './vcard-writer.js'
 
-/** Largest decoded photo the expanded view will show. */
-export const MAX_DISPLAY_PHOTO_BYTES = 5 * 1024 * 1024
 /** Largest file accepted by the editor's photo input. */
 export const MAX_UPLOAD_PHOTO_BYTES = 10 * 1024 * 1024
 /** Read and write use the same size cap so a stored photo can be shown. */
 export const MAX_PHOTO_BYTES = MAX_UPLOAD_PHOTO_BYTES
+export const MAX_DISPLAY_PHOTO_BYTES = MAX_PHOTO_BYTES
 /** Largest image, in pixels, that may be decoded for a preview. */
 export const MAX_PHOTO_PIXELS = 40_000_000
 
@@ -327,11 +326,13 @@ function jpegDimensions(bytes) {
       marker = bytes[offset + 1]
     }
     offset += 2
-    if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+    if (marker === 0xd9 || marker === 0xda) return null
+    if (marker === 0xd8 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
       continue
     }
     if (offset + 1 >= bytes.length) return null
     const length = (bytes[offset] << 8) | bytes[offset + 1]
+    if (length < 2 || offset + length > bytes.length) return null
     const isSof =
       marker >= 0xc0 &&
       marker <= 0xcf &&
@@ -339,12 +340,11 @@ function jpegDimensions(bytes) {
       marker !== 0xc8 &&
       marker !== 0xcc
     if (isSof) {
-      if (offset + 6 >= bytes.length) return null
+      if (length < 7) return null
       const height = (bytes[offset + 3] << 8) | bytes[offset + 4]
       const width = (bytes[offset + 5] << 8) | bytes[offset + 6]
       return width > 0 && height > 0 ? { width, height } : null
     }
-    if (length < 2) return null
     offset += length
   }
   return null
@@ -361,10 +361,10 @@ function webpDimensions(bytes) {
     return { width, height }
   }
   if (chunk === 'VP8L') {
-    if (bytes.length < 25) return null
+    if (bytes.length < 25 || bytes[20] !== 0x2f) return null
     const width = 1 + (bytes[21] | ((bytes[22] & 0x3f) << 8))
     const height = 1 + ((bytes[22] >> 6) | (bytes[23] << 2) | ((bytes[24] & 0x0f) << 10))
-    return { width, height }
+    return width > 0 && height > 0 ? { width, height } : null
   }
   if (chunk === 'VP8 ') {
     if (bytes.length < 30) return null
@@ -383,7 +383,7 @@ export function getImageDimensions(value) {
   if (!bytes) return null
   const type = detectImageType(bytes)
   if (type === 'PNG') {
-    if (bytes.length < 24) return null
+    if (bytes.length < 33 || bytes[8] !== 0 || bytes[9] !== 0 || bytes[10] !== 0 || bytes[11] !== 13) return null
     if (String.fromCharCode(...bytes.subarray(12, 16)) !== 'IHDR') return null
     const width = ((bytes[16] << 24) | (bytes[17] << 16) | (bytes[18] << 8) | bytes[19]) >>> 0
     const height = ((bytes[20] << 24) | (bytes[21] << 16) | (bytes[22] << 8) | bytes[23]) >>> 0
@@ -401,7 +401,7 @@ export function getImageDimensions(value) {
 }
 
 function withinPixelCap(dimensions) {
-  return !dimensions || dimensions.width * dimensions.height <= MAX_PHOTO_PIXELS
+  return dimensions !== null && dimensions.width * dimensions.height <= MAX_PHOTO_PIXELS
 }
 
 /** The editor's photo input accepts JPEG, PNG and WebP only. */
@@ -471,7 +471,7 @@ export function getPhotoInfo(contact) {
 
     const value = parsed.value
     const isDataUri = value.slice(0, 5).toLowerCase() === 'data:'
-    if (!isDataUri && (parsed.valueType === 'uri' || /^[a-z][a-z0-9+.-]*:\/\//i.test(value))) {
+    if (!isDataUri && (parsed.valueType === 'uri' || /^[a-z][a-z0-9+.-]*:/i.test(value))) {
       return photoLink(line)
     }
 

@@ -76,24 +76,35 @@ export function compareForCleanup(targetFile, referenceFiles, options = {}) {
  */
 export function compareTwoFiles(fileA, fileB) {
   const index = buildContactIndex(fileB.contacts)
-  const matchedA = new Set()
+  const matchedA = new Map()
   const matchedB = new Set()
-  const pairs = []
 
-  for (const a of fileA.contacts) {
-    const match = findMatch(a, index, matchedB)
-    if (!match) continue
-    matchedA.add(a)
+  function pair(a, match) {
+    matchedA.set(a, { a, b: match.contact, reason: match.reason, strength: match.strength, detail: match.detail })
     matchedB.add(match.contact)
-    pairs.push({
-      a,
-      b: match.contact,
-      reason: match.reason,
-      strength: match.strength,
-      detail: match.detail,
-    })
   }
 
+  // Reserve exact UID matches before other records can consume their partner.
+  for (const a of fileA.contacts) {
+    const uid = getUid(a)
+    const exact = uid && index.byUid.get(uid)?.find((candidate) => !matchedB.has(candidate))
+    if (exact) pair(a, { contact: exact, reason: 'uid', strength: 'strong', detail: uid })
+  }
+
+  const weakCandidates = []
+  for (const a of fileA.contacts) {
+    if (matchedA.has(a)) continue
+    const match = findMatch(a, index, matchedB)
+    if (!match) continue
+    if (match.strength === 'strong') pair(a, match)
+    else weakCandidates.push(a)
+  }
+  for (const a of weakCandidates) {
+    const match = findMatch(a, index, matchedB)
+    if (match) pair(a, match)
+  }
+
+  const pairs = fileA.contacts.map((contact) => matchedA.get(contact)).filter(Boolean)
   return {
     pairs,
     onlyA: fileA.contacts.filter((c) => !matchedA.has(c)),

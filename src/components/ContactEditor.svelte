@@ -110,9 +110,8 @@
         photoError = 'Photo could not be read.'
         return
       }
-      // Read enough of the header to know the pixels before the browser
-      // decodes the full image.
-      const header = new Uint8Array(await file.slice(0, 65536).arrayBuffer())
+      // The bounded read also handles images with larger metadata headers.
+      const header = new Uint8Array(await file.arrayBuffer())
       if (!isUploadImageType(detectImageType(header))) {
         photoError = 'Photo could not be read.'
         return
@@ -361,7 +360,7 @@
 
   <div class="actions">
     <button class="ghost" on:click={onCancel}>Cancel</button>
-    <button class="primary" on:click={save}>Save</button>
+    <button class="primary" disabled={photoBusy} on:click={save}>Save</button>
   </div>
 </div>
 
@@ -397,8 +396,8 @@
   input[type='text'],
   input[type='date'],
   textarea {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 6px 8px;
@@ -487,10 +486,6 @@
     color: var(--text-muted);
   }
 
-  .checkbox input {
-    accent-color: var(--accent);
-  }
-
   .remove-text {
     background: none;
     border: 1px solid var(--border);
@@ -501,8 +496,8 @@
   }
 
   .remove-text:hover {
-    color: var(--warn);
-    border-color: var(--warn);
+    color: var(--danger-text);
+    border-color: var(--danger-text);
   }
 
   .unusual,
@@ -515,7 +510,7 @@
 
   .field-error {
     margin: 0;
-    color: var(--warn);
+    color: var(--danger-text);
     font-size: 12px;
   }
 
@@ -559,8 +554,8 @@
   }
 
   .remove:hover {
-    color: var(--warn);
-    border-color: var(--warn);
+    color: var(--danger-text);
+    border-color: var(--danger-text);
   }
 
   .actions {
@@ -585,16 +580,10 @@
   }
 
   .primary {
-    background: var(--accent);
-    color: #201405;
     border: none;
     font-weight: 600;
     border-radius: var(--radius);
     padding: 6px 16px;
     font-size: 13px;
-  }
-
-  .primary:hover {
-    background: var(--accent-strong);
   }
 </style>

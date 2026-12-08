@@ -8,7 +8,11 @@
 // passed through here. PHOTO is the one exception, because 3.0 and 4.0 spell
 // an embedded photo differently. No property is ever silently dropped.
 
-import { getPropertyName, parsePhotoLine, parsePropertyLine, stripPropertyGroup } from './vcard-parser.js'
+import {
+  BINARY_MEDIA_FIELDS, continuationEncoding, decodeTextProperty, escapeValue, getPropertyName, hasListSeparator, isBinaryQuotedPrintable,
+  LEGACY_ANNIVERSARY, LEGACY_PREFERENCE, parsePhotoLine, parsePropertyLine, quotedPrintableBytes, validBase64,
+  parsePropertyParameters, propertyGroup, removePropertyParameter, setPropertyValue, splitEscaped, splitRawProperty,
+} from './vcard-parser.js'
 
 const CRLF = '\r\n'
 const FOLD_WIDTH = 75 // octets per physical line, including the leading space
@@ -16,15 +20,6 @@ const FOLD_WIDTH = 75 // octets per physical line, including the leading space
 const MAX_WRITE_PHOTO_CHARS = Math.ceil((10 * 1024 * 1024) / 3) * 4
 // of a continuation line. Code points are never split, so a multi-byte UTF-8
 // character always stays in one chunk.
-
-function escapeValue(value) {
-  return String(value ?? '')
-    .replace(/\r\n?/g, '\n')
-    .replace(/\\/g, '\\\\')
-    .replace(/\n/g, '\\n')
-    .replace(/,/g, '\\,')
-    .replace(/;/g, '\\;')
-}
 
 /** A parameter value is emitted bare only when it is an RFC token; anything
  * else (including a converted CJK label) is a quoted-string. */
@@ -54,9 +49,7 @@ export function formatBirthdayLine(value) {
   return `BDAY:${value}`
 }
 
-/** Serialize one ANNIVERSARY value (the standard property, vCard 4.0). The
- * vCard 3.0 writer passes this line through unchanged, like every other
- * unmodeled property. */
+/** Serialize the standard vCard 4.0 ANNIVERSARY property. */
 export function formatAnniversaryLine(value) {
   return `ANNIVERSARY:${escapeValue(value)}`
 }
@@ -88,11 +81,12 @@ function typeTokens(typeStr) {
     .filter(Boolean)
 }
 
-function formatFieldParams(key, typeStr, version, value, params = []) {
-  const tokens = typeTokens(typeStr)
+function formatFieldParams(key, item, version, isUri) {
+  const tokens = typeTokens(item?.type)
   const out = []
   if (version !== '4.0') {
     if (tokens.length) out.push(`TYPE=${tokens.map((token) => formatParamValue(token, true)).join(',')}`)
+    if (tokens.includes('PREF') && item?.preference) out.push(`${LEGACY_PREFERENCE}=${item.preference}`)
   } else {
     const kept = []
     let pref = false
@@ -102,10 +96,10 @@ function formatFieldParams(key, typeStr, version, value, params = []) {
       else kept.push(token)
     }
     if (kept.length) out.push(`TYPE=${kept.map((token) => formatParamValue(token, true)).join(',')}`)
-    if (pref) out.push('PREF=1')
-    if (key === 'TEL' && /^tel:/i.test(String(value ?? ''))) out.push('VALUE=uri')
+    if (pref) out.push(`PREF=${item?.preference ?? '1'}`)
+    if (key === 'TEL' && isUri) out.push('VALUE=uri')
   }
-  out.push(...extraParams(params))
+  out.push(...extraParams(item?.params))
   return out.join(';')
 }
 
@@ -148,6 +142,10 @@ function propertyLine(key, params, value, group) {
   return foldLine(`${name}${params ? `;${params}` : ''}:${value}`)
 }
 
+export function formatPrimaryTextLine(field, header, value) {
+  return `${header || `${field.toUpperCase()}:`}${escapeValue(value)}`
+}
+
 function photoGroup(line) {
   const parsed = parsePropertyLine(line)
   return parsed?.group ? `${parsed.group}.` : ''
@@ -174,24 +172,6 @@ function typeForPhotoMime(mime) {
   if (value === 'image/svg+xml') return 'SVG'
   const subtype = value.startsWith('image/') ? value.slice(6) : value
   return (subtype || 'jpeg').replace(/[^a-z0-9.+_-]/gi, '').toUpperCase() || 'JPEG'
-}
-
-function quotedPrintableBytes(value) {
-  const bytes = []
-  const encoder = new TextEncoder()
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i]
-    if (ch === '=' && i + 2 < value.length) {
-      const hex = value.slice(i + 1, i + 3)
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        bytes.push(parseInt(hex, 16))
-        i += 2
-        continue
-      }
-    }
-    for (const byte of encoder.encode(ch)) bytes.push(byte)
-  }
-  return new Uint8Array(bytes)
 }
 
 function base64FromBytes(bytes) {
@@ -225,43 +205,6 @@ function percentDecodeBytes(value) {
   return new Uint8Array(bytes)
 }
 
-function stripQuotes(value) {
-  const text = String(value ?? '').trim()
-  return text.length >= 2 && text[0] === '"' && text[text.length - 1] === '"' ? text.slice(1, -1) : text
-}
-
-/** Decode a QP value, escaping only the characters produced by hex escapes so
- * literal separators (commas in CATEGORIES) keep their syntax meaning. */
-function decodeQuotedPrintableValue(value, charset) {
-  const out = []
-  let pending = []
-  const flush = () => {
-    if (!pending.length) return
-    let text
-    try {
-      text = new TextDecoder(stripQuotes(charset) || 'utf-8', { fatal: false }).decode(new Uint8Array(pending))
-    } catch {
-      text = new TextDecoder('utf-8', { fatal: false }).decode(new Uint8Array(pending))
-    }
-    out.push(escapeValue(text))
-    pending = []
-  }
-  for (let i = 0; i < value.length; i++) {
-    if (value[i] === '=' && i + 2 < value.length) {
-      const hex = value.slice(i + 1, i + 3)
-      if (/^[0-9A-Fa-f]{2}$/.test(hex)) {
-        pending.push(parseInt(hex, 16))
-        i += 2
-        continue
-      }
-    }
-    flush()
-    out.push(value[i])
-  }
-  flush()
-  return out.join('')
-}
-
 function convertPhotoLine(line, version, sourceVersion) {
   const parsed = parsePhotoLine(line)
   if (!parsed) return line
@@ -278,7 +221,7 @@ function convertPhotoLine(line, version, sourceVersion) {
       return `${group}PHOTO:data:${mimeForPhotoType(parsed.type)};base64,${base64FromBytes(bytes)}`
     }
     if (value.slice(0, 5).toLowerCase() === 'data:') return `${group}PHOTO:${value}`
-    if (parsed.valueType === 'uri' || /^[a-z][a-z0-9+.-]*:\/\//i.test(value)) return line
+    if (parsed.valueType === 'uri' || /^[a-z][a-z0-9+.-]*:/i.test(value)) return line
     if (!base64Value) return line
     return `${group}PHOTO:data:${mimeForPhotoType(parsed.type)};base64,${base64Value}`
   }
@@ -299,54 +242,167 @@ function convertPhotoLine(line, version, sourceVersion) {
   return line
 }
 
-/** Remove only the vCard 4.0-incompatible parameters (QUOTED-PRINTABLE and
- * CHARSET) from an unmodeled line. Other parameters and the value survive. */
 function convertQuotedPrintableLine(line) {
-  const colon = line.indexOf(':')
-  if (colon === -1) return line
-  const left = line.slice(0, colon)
-  const semi = left.indexOf(';')
-  if (semi === -1) return line
-
-  const kept = []
-  let quotedPrintable = false
-  let charset = ''
-  let changed = false
-  for (const part of left.slice(semi + 1).split(';')) {
-    const eq = part.indexOf('=')
-    if (eq === -1) {
-      kept.push(part)
-      continue
-    }
-    const key = part.slice(0, eq).trim().toUpperCase()
-    const value = part.slice(eq + 1).trim()
-    if (key === 'ENCODING' && value.toUpperCase() === 'QUOTED-PRINTABLE') {
-      quotedPrintable = true
-      changed = true
-      continue
-    }
-    if (key === 'CHARSET') {
-      charset = stripQuotes(value)
-      changed = true
-      continue
-    }
-    kept.push(part)
+  try {
+    return decodeTextProperty(line)
+  } catch {
+    return line
   }
+}
 
-  if (!changed) return line
-  const value = quotedPrintable ? decodeQuotedPrintableValue(line.slice(colon + 1), charset) : line.slice(colon + 1)
-  const head = left.slice(0, semi) + (kept.length ? `;${kept.join(';')}` : '')
-  return `${head}:${value}`
+function legacyMediaType(type) {
+  if (/^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(type)) return type.toLowerCase()
+  const mediaTypes = {
+    JPEG: 'image/jpeg', JPG: 'image/jpeg', PNG: 'image/png', GIF: 'image/gif',
+    TIFF: 'image/tiff', BMP: 'image/bmp', WEBP: 'image/webp', SVG: 'image/svg+xml',
+    WAVE: 'audio/wav', WAV: 'audio/wav', BASIC: 'audio/basic', MPEG: 'audio/mpeg',
+    X509: 'application/pkix-cert', PGP: 'application/pgp-keys',
+  }
+  return Object.hasOwn(mediaTypes, type.toUpperCase()) ? mediaTypes[type.toUpperCase()] : ''
+}
+
+/** Rewrite the legacy header while keeping group names and extension values. */
+function convertLegacyLine(line, version, report) {
+  const property = splitRawProperty(line)
+  if (!property) {
+    report?.('Malformed line retained in the export.')
+    return line
+  }
+  const { namePart, value } = property
+  const name = getPropertyName(line)
+  const params = parsePropertyParameters(line)
+  const media = BINARY_MEDIA_FIELDS.has(name)
+  const encoding = continuationEncoding(line, true)
+  let convertedValue = value
+  let types = []
+  let valueType = ''
+  const other = []
+  for (const param of params) {
+    const token = param.name.toLowerCase()
+    if (['charset', 'encoding', 'base64', 'quoted-printable', '7bit', '8bit'].includes(token)) continue
+    if (token === 'value') valueType = param.value.toLowerCase()
+    else if (token === 'type') types.push(...param.value.split(','))
+    else if (param.bare && ['inline', 'url', 'content-id', 'cid'].includes(token)) valueType = token
+    else if (param.bare) types.push(param.name)
+    else other.push(param)
+  }
+  if (['content-id', 'cid'].includes(valueType)) {
+    report?.('External MIME reference preserved in legacy syntax. The referenced attachment is unavailable in the vCard.')
+    return line
+  }
+  if (valueType === 'url') valueType = 'uri'
+  if (valueType === 'inline') valueType = ''
+  const binary = encoding === 'base64' ||
+    (encoding === 'quoted-printable' && isBinaryQuotedPrintable(name, types[0], valueType))
+  const pref = types.some((type) => type.toUpperCase() === 'PREF')
+  if (version === '4.0') types = types.filter((type) => type.toUpperCase() !== 'PREF')
+  const mime = media ? legacyMediaType(types[0] ?? '') : ''
+  const header = []
+  try {
+    if (binary) {
+      const payload = encoding === 'quoted-printable'
+        ? base64FromBytes(quotedPrintableBytes(value))
+        : value.replace(/[ \t]/g, '')
+      if (!validBase64(payload)) throw new Error('Invalid or incomplete Base64 payload')
+      if (name === 'PHOTO' && payload.length > MAX_WRITE_PHOTO_CHARS) {
+        report?.('Omitted because it exceeds the export size limit.', false)
+        return null
+      }
+      if (version === '4.0') {
+        convertedValue = 'data:' + (mime || 'application/octet-stream') + ';base64,' + payload
+        if (media && types.length && !mime) report?.('Unknown media type preserved in TYPE. The payload uses application/octet-stream.')
+        if (!media) valueType = 'uri'
+      } else {
+        convertedValue = payload
+        header.push('ENCODING=b')
+      }
+    } else {
+      convertedValue = splitRawProperty(decodeTextProperty(line, valueType === 'uri')).value
+      if (name === 'PHOTO' && /^[a-z][a-z0-9+.-]*:/i.test(convertedValue)) valueType = 'uri'
+      if (['N', 'ADR', 'ORG'].includes(name)) {
+        // 2.1 components are scalar strings. Later versions use list commas.
+        convertedValue = convertedValue.replace(/\\[\\,;nN]|,/g, (token) => token === ',' ? '\\,' : token)
+      }
+    }
+  } catch (error) {
+    report?.(error.message + '; the original syntax was preserved in the export.')
+    return line
+  }
+  if (version === '4.0' && media && mime) {
+    types = types.slice(1)
+    if (!binary) header.push('MEDIATYPE=' + mime)
+  }
+  if (types.length) header.unshift('TYPE=' + types.map((type) => formatParamValue(type, true)).join(','))
+  if (version === '4.0' && pref) header.push('PREF=1')
+  if (valueType && !(media && valueType === 'uri' && version === '4.0')) header.push('VALUE=' + formatParamValue(valueType))
+  header.push(...extraParams(other))
+  if (version === '4.0' && ['AGENT', 'CLASS', 'LABEL', 'MAILER', 'NAME', 'SORT-STRING', 'GEO'].includes(name)) {
+    report?.('Legacy property syntax preserved. A vCard 4.0 reader may ignore it.')
+  }
+  if (version === '4.0' && name === 'SOUND' && !binary && !/^[a-z][a-z0-9+.-]*:/i.test(convertedValue)) {
+    report?.('Text pronunciation preserved. vCard 4.0 requires a URI for SOUND.')
+  }
+  if (version === '3.0' && name === 'AGENT' && /^BEGIN:VCARD\\n/i.test(convertedValue)) {
+    report?.('Embedded contact preserved in its original vCard version.')
+  }
+  return namePart + (header.length ? ';' + header.join(';') : '') + ':' + convertedValue
+}
+
+/** Regenerate only edited components so untouched lists and overflow survive. */
+export function editStructuredLine(line, previous, updated, components) {
+  const changed = components.map((part) => previous?.[part] !== updated?.[part])
+  if (!changed.includes(true)) return line
+  const decoded = convertQuotedPrintableLine(line)
+  const property = splitRawProperty(decoded)
+  if (!property) return ''
+  const parts = splitEscaped(property.value, ';')
+  for (const [index, part] of components.entries()) {
+    if (changed[index]) parts[index] = escapeValue(updated?.[part])
+  }
+  const value = parts.join(';')
+  return parts.length > components.length || hasListSeparator(value) ? setPropertyValue(decoded, value) : ''
 }
 
 /** Convert one verbatim unknown line to the target version. Kept next to the
  * writer so the export check can canonicalize its source with the exact same
  * rule. A 3.0 data-URI photo is only converted when the contact really came
  * from a 4.0 source; that keeps existing 3.0 passthrough bytes stable. */
-export function convertUnknownLine(line, version, sourceVersion = '') {
+export function convertUnknownLine(line, version, sourceVersion = '', report) {
   const text = String(line ?? '')
-  if (getPropertyName(text) === 'PHOTO') return convertPhotoLine(text, version, sourceVersion)
-  if (version === '4.0') return convertQuotedPrintableLine(text)
+  const name = getPropertyName(text)
+  if (sourceVersion === '2.1') {
+    const converted = convertLegacyLine(text, version, report)
+    if (converted === null) return null
+    if (name !== 'ANNIVERSARY') return converted
+    return convertUnknownLine(converted, version)
+  }
+  if (name === 'PHOTO') {
+    if (continuationEncoding(text, false) === 'quoted-printable') {
+      try {
+        if (parsePhotoLine(text)?.valueType === 'uri') return decodeTextProperty(text, true)
+        return convertPhotoLine(text, version, sourceVersion)
+      } catch (error) {
+        report?.(error.message + '; the original syntax was preserved in the export.')
+        return text
+      }
+    }
+    const converted = convertPhotoLine(text, version, sourceVersion)
+    if (converted === null) report?.('Omitted because it exceeds the export size limit.', false)
+    return converted
+  }
+  if (name === 'ANNIVERSARY' && version === '3.0') {
+    return text.replace(/^((?:[^.;:]+\.)?)ANNIVERSARY(?=[;:])/i, `$1${LEGACY_ANNIVERSARY}`)
+  }
+  if (version === '4.0' && /;(?:charset=|encoding=|quoted-printable[:;])/i.test(text)) {
+    const encoding = continuationEncoding(text, false)
+    if (!encoding || encoding === 'quoted-printable' || encoding === '7bit' || encoding === '8bit') {
+      try {
+        return decodeTextProperty(text)
+      } catch (error) {
+        report?.(error.message + '; the original syntax was preserved in the export.')
+      }
+    }
+  }
   return text
 }
 
@@ -362,55 +418,85 @@ function serializeContact(contact, version) {
 
   const out = ['BEGIN:VCARD', `VERSION:${version}`]
 
-  // Group prefixes are syntax glue, not data: each labeled field gets a fresh
-  // itemN in this card, so two merged cards that both used item1 cannot
-  // cross-wire their X-ABLabel lines.
+  // Reserve linked groups before assigning names to standalone labels.
   let groupSeq = 0
-  const nextGroup = () => `item${++groupSeq}`
+  const fixedGroups = new Set([
+    ...unknownLines.map(propertyGroup),
+    ...(source.extraModeledLines ?? []).map(propertyGroup),
+    ...Object.values(source.primaryHeaders ?? {}).map(propertyGroup),
+    ...[tel, email, url, adr].flatMap((items) => items.map((item) => item?.group)),
+  ].filter(Boolean).map((group) => group.toLowerCase()))
+  function nextGroup() {
+    let group
+    do group = `item${++groupSeq}`
+    while (fixedGroups.has(group))
+    return group
+  }
   const customGroups = new Map()
 
-  function pushField(key, typeStr, value, label, params) {
-    const group = label ? nextGroup() : ''
-    out.push(propertyLine(key, formatFieldParams(key, typeStr, version, value, params), value, group))
-    if (label) out.push(propertyLine('X-ABLabel', null, escapeValue(label), group))
+  function pushField(key, item, value, isUri = false) {
+    const group = item?.group || (item?.label ? nextGroup() : '')
+    out.push(propertyLine(key, formatFieldParams(key, item, version, isUri), value, group))
+    if (item?.label) out.push(propertyLine('X-ABLabel', null, escapeValue(item.label), group))
   }
 
-  if (!source.fnSynthesized) out.push(propertyLine('FN', null, escapeValue(source.fn)))
-  if (source.nRawLine) out.push(foldLine(stripPropertyGroup(source.nRawLine)))
-  else out.push(propertyLine('N', null, joinComponents([n.family, n.given, n.additional, n.prefix, n.suffix])))
-  if (source.nickname) out.push(propertyLine('NICKNAME', null, escapeValue(source.nickname)))
-  if (source.orgRawLine) out.push(foldLine(stripPropertyGroup(source.orgRawLine)))
-  else if (source.org) out.push(propertyLine('ORG', null, escapeValue(source.org)))
-  if (source.title) out.push(propertyLine('TITLE', null, escapeValue(source.title)))
+  const convert = (line) => convertUnknownLine(line, version, source.sourceVersion)
+  function primaryHeader(field) {
+    const header = source.primaryHeaders?.[field]
+    return header && source.sourceVersion === '2.1' ? convert(header) : header
+  }
 
-  for (const t of tel) pushField('TEL', t?.type, escapeValue(t?.value), t?.label, t?.params)
-  for (const e of email) pushField('EMAIL', e?.type, escapeValue(e?.value), e?.label, e?.params)
+  function pushPrimary(field, value, rawLine) {
+    const header = primaryHeader(field)
+    if (rawLine) out.push(foldLine(convert(rawLine)))
+    else if (header || value) out.push(foldLine(formatPrimaryTextLine(field, header, value)))
+  }
+
+  for (const line of source.extraModeledLines ?? []) out.push(foldLine(convert(line)))
+  pushPrimary('fn', source.fn || '(no name)')
+  const name = source.nRawLine
+    ? convert(source.nRawLine)
+    : `${primaryHeader('n') || 'N:'}${joinComponents([n.family, n.given, n.additional, n.prefix, n.suffix])}`
+  out.push(foldLine(name))
+  pushPrimary('nickname', source.nickname, source.nicknameRawLine)
+  pushPrimary('org', source.org, source.orgRawLine)
+  pushPrimary('title', source.title)
+
+  for (const t of tel) {
+    const value = String(t?.value ?? '')
+    const isUri = version === '4.0' && (t?.valueType === 'uri' || /^tel:/i.test(value)) && !/[\r\n]/.test(value)
+    pushField('TEL', t, isUri ? value : escapeValue(value), isUri)
+  }
+  for (const e of email) pushField('EMAIL', e, escapeValue(e?.value))
   for (const a of adr) {
-    if (a?.rawLine) {
-      const group = a.label ? nextGroup() : ''
-      const raw = stripPropertyGroup(a.rawLine)
-      out.push(foldLine(group ? `${group}.${raw}` : raw))
-      if (a.label) out.push(propertyLine('X-ABLabel', null, escapeValue(a.label), group))
-      continue
-    }
-    const value = joinComponents([a?.poBox, a?.ext, a?.street, a?.city, a?.region, a?.postalCode, a?.country])
-    pushField('ADR', a?.type, value, a?.label, a?.params)
+    const original = a?.rawLine && splitRawProperty(convertQuotedPrintableLine(a.rawLine))
+    const value = original
+      ? original.value
+      : joinComponents([a?.poBox, a?.ext, a?.street, a?.city, a?.region, a?.postalCode, a?.country])
+    pushField('ADR', a, value)
   }
-  for (const u of url) pushField('URL', u?.type, escapeValue(u?.value), u?.label, u?.params)
-  if (source.note) out.push(propertyLine('NOTE', null, escapeValue(source.note)))
+  for (const u of url) {
+    const value = String(u?.value ?? '')
+    pushField('URL', u, /[\\\r\n]/.test(value) ? escapeValue(value) : value)
+  }
+  pushPrimary('note', source.note)
 
   for (const x of custom) {
     let group = ''
     if (x.group) {
-      if (!customGroups.has(x.group)) customGroups.set(x.group, nextGroup())
-      group = customGroups.get(x.group)
+      const key = x.group.toLowerCase()
+      if (fixedGroups.has(key)) group = x.group
+      else {
+        if (!customGroups.has(key)) customGroups.set(key, nextGroup())
+        group = customGroups.get(key)
+      }
     }
-    const params = extraParams(x.params).join(';')
+    const params = formatFieldParams(x.key, x, version, false)
     out.push(propertyLine(x.key, params || null, escapeValue(x.value), group))
   }
 
   for (const rawLine of unknownLines) {
-    const converted = convertUnknownLine(rawLine, version, source.sourceVersion)
+    const converted = convert(rawLine)
     if (converted === null) continue
     out.push(foldLine(converted))
   }

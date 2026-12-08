@@ -2,19 +2,19 @@ BEGIN:VCARD
 VERSION:3.0
 FN:Alice Apple
 N:Apple;Alice;;;
-item1.TEL:+1 555 0100
+item1.TEL:+1 202 555 0140
 item1.X-ABLabel:_$!<Mobile>!$_
-item2.TEL:+1 555 0101
+item2.TEL:+1 202 555 0141
 item2.X-ABLabel:Mother
 item3.EMAIL:alice@example.com
 item3.X-ABLabel:_$!<Work>!$_
 item4.URL:https://example.com/alice
 item4.X-ABLabel:_$!<HomePage>!$_
-odd1.TEL:+1 555 0102
+odd1.TEL:+1 202 555 0142
 odd1.X-ABLabel:,"
-item6.TEL:+1 555 0103
+item6.TEL:+1 202 555 0143
 item6.X-ABLabel:_$!<母亲>!$_
-odd2.TEL:+1 555 0104
+odd2.TEL:+1 202 555 0144
 odd2.X-ABLabel:My "Best": Friend, Mom
 BDAY;X-APPLE-OMIT-YEAR=1604:1604-03-15
 item8.X-ABDATE:2019-06-01
@@ -23,7 +23,7 @@ item9.X-ABDATE:2020-07-02
 item9.X-ABLabel:First met
 X-ABUID:apple-card-1
 X-APPLE-ABUID:apple-card-1
-X-SOCIALPROFILE;TYPE=twitter:https://twitter.com/alice
+X-SOCIALPROFILE;TYPE=twitter:https://example.com/profile/fixture-contact
 X-ABRELATEDNAMES:Bob Apple
 X-PHONETIC-FIRST-NAME:Alice
 X-ABADR:US
@@ -49,6 +49,6 @@ BEGIN:VCARD
 VERSION:3.0
 FN:Proto Person
 N:Person;Proto;;;
-__proto__.TEL:+1 555 0199
+__proto__.TEL:+1 202 555 0145
 __proto__.X-ABLabel:_$!<Mobile>!$_
 END:VCARD

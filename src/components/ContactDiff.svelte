@@ -40,6 +40,7 @@
     border: 1px solid var(--border);
     border-radius: var(--radius);
     overflow: hidden;
+    background: var(--panel);
   }
 
   table {
@@ -87,15 +88,16 @@
 
   tr.differs td,
   tr.differs th.field-col {
-    background: rgba(224, 104, 90, 0.08);
+    background: var(--warning-soft);
     color: var(--text);
   }
 
   tr.differs th.field-col {
-    box-shadow: inset 2px 0 0 var(--warn);
+    box-shadow: inset 2px 0 0 var(--warning);
   }
 
-  td.missing {
+  tbody td.missing {
     color: var(--text-faint);
+    background: var(--missing);
   }
 </style>

@@ -41,7 +41,7 @@ const ORGS = ['Northwind', 'Contoso', 'Fabrikam', 'Initech', 'Umbrella', 'Globex
 const GROUPS = ['Work', 'Family', 'Friends', 'Clients', 'Vendors']
 const NOTE = 'Generated contact for performance testing. Safe to delete.'
 
-// 1x1 transparent PNG.
+// 1x1 PNG with no metadata.
 const PNG_1PX =
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
 
@@ -52,15 +52,18 @@ for (let i = 0; i < COUNT; i++) {
   const fn = `${first} ${last} ${i}`
   const n = `${last};${first};;;`
   const area = 200 + (i % 800)
-  const tel = `+1 ${area} 555 ${String(1000 + (i % 9000)).padStart(4, '0')}`
+  // Use the NANPA fictional range 555-0100 through 555-0199.
+  const phoneSlot = Math.floor(i / 800) % 50
+  const cell = `+1 ${area} 555 0${100 + phoneSlot}`
+  const work = `+1 ${area} 555 0${150 + phoneSlot}`
 
   lines.push('BEGIN:VCARD', 'VERSION:3.0', `UID:test-contact-${i}`, `FN:${fn}`, `N:${n}`)
   if (i % 3 === 0) lines.push(`ORG:${pick(ORGS)}`)
   if (i % 4 === 0) lines.push(`TITLE:Engineer ${i % 7}`)
-  lines.push(`TEL;TYPE=CELL:${tel}`)
-  if (i % 2 === 0) lines.push(`TEL;TYPE=WORK:+1 ${area} 555 ${String(2000 + (i % 8000)).padStart(4, '0')}`)
+  lines.push(`TEL;TYPE=CELL:${cell}`)
+  if (i % 2 === 0) lines.push(`TEL;TYPE=WORK:${work}`)
   if (i % 5 !== 0) lines.push(`EMAIL;TYPE=INTERNET:${first}.${last}.${i}@example.com`.toLowerCase())
-  if (i % 6 === 0) lines.push(`ADR;TYPE=HOME:;;${100 + (i % 900)} Test Street;Testville;CA;${90000 + (i % 10000)};US`)
+  if (i % 6 === 0) lines.push(`ADR;TYPE=HOME:;;${100 + (i % 900)} Test Street;Testville;CA;00000;US`)
   if (i % 5 === 0) lines.push(`CATEGORIES:${pick(GROUPS)}`)
   if (i % 10 === 0) lines.push(`NOTE:${NOTE}`)
   if (i % 250 === 0) lines.push(`PHOTO;ENCODING=b;TYPE=PNG:${PNG_1PX}`)

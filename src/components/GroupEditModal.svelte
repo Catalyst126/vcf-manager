@@ -131,7 +131,7 @@
     <div class="actions">
       <button class="ghost" on:click={onCancel}>Cancel</button>
       {#if confirming}
-        <button class="danger" on:click={() => onApply(mode, names)}>Remove all groups</button>
+        <button class="primary danger-action" on:click={() => onApply(mode, names)}>Remove all groups</button>
       {:else}
         <button class="primary" disabled={changes === 0} on:click={apply}>{applyLabel}</button>
       {/if}
@@ -143,7 +143,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -151,10 +151,9 @@
   }
 
   .dialog {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--gradient-header) top / 100% 42px no-repeat var(--panel-raised);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
     padding: 16px 18px;
     width: 380px;
     max-height: calc(100vh - 40px);
@@ -162,6 +161,7 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    overscroll-behavior: contain;
   }
 
   .title {
@@ -184,8 +184,8 @@
 
   select,
   input[type='text'] {
-    background: var(--panel);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 6px 8px;
@@ -245,7 +245,7 @@
   .warn {
     margin: 0;
     font-size: 11.5px;
-    color: var(--warn);
+    color: var(--warning);
   }
 
   .actions {
@@ -268,33 +268,11 @@
 
   .ghost:hover {
     color: var(--text);
+    background: var(--panel-alt);
   }
 
   .primary {
-    background: var(--accent);
-    color: #201405;
-    border-color: var(--accent);
+    border-color: var(--border-control);
     font-weight: 600;
-  }
-
-  .primary:hover:not(:disabled) {
-    background: var(--accent-strong);
-  }
-
-  .primary:disabled {
-    color: var(--text-faint);
-    cursor: not-allowed;
-  }
-
-  .danger {
-    background: var(--warn);
-    color: #201405;
-    border-color: var(--warn);
-    font-weight: 600;
-  }
-
-  .danger:hover {
-    background: var(--warn);
-    filter: brightness(1.1);
   }
 </style>

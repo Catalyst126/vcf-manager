@@ -1,18 +1,54 @@
 :root {
-  --bg: #14161c;
-  --panel: #1c1f28;
-  --panel-alt: #21242e;
-  --panel-raised: #262a35;
-  --border: #2c303c;
-  --border-soft: #23262f;
-  --text: #e7e8ed;
-  --text-muted: #9297a6;
-  --text-faint: #8b90a0;
-  --accent: #e0a458;
-  --accent-strong: #f0b96e;
-  --accent-soft: rgba(224, 164, 88, 0.14);
-  --warn: #f08a7d;
-  --warn-soft: rgba(224, 104, 90, 0.14);
+  color-scheme: dark;
+
+  /* Midnight Atlas */
+  --bg: #0b1220;
+  --panel: #162033;
+  --panel-alt: #202c44;
+  --panel-raised: #1b2740;
+  --row: #182235;
+  --row-selected: #21304d;
+  --row-selected-hover: #283a5b;
+  --input: #111a2b;
+  --scrim: #080e19;
+  --border: #2c3b5a;
+  --border-soft: #24324c;
+  --border-control: #647a9d;
+  --text: #f3f7ff;
+  --text-muted: #c7d2e8;
+  --text-faint: #93a4c3;
+  --text-on-chip: #ddebff;
+  --accent: #91c4ff;
+  --accent-strong: #cce6ff;
+  --accent-soft: #243858;
+  --focus: #4aa8ff;
+  --control-accent: var(--focus);
+  --disabled-surface: #243149;
+  --disabled-text: #8a9ab5;
+  --success: #23c16b;
+  --success-soft: #16342c;
+  --warning: #f0a43a;
+  --warning-hover: #ffbc61;
+  --warning-pressed: #d69032;
+  --warning-soft: #3b2c1e;
+  --danger: #e05a67;
+  --danger-hover: #f77885;
+  --danger-pressed: #db6a77;
+  --danger-text: #ff9ba6;
+  --danger-text-on-chip: #ffd0d5;
+  --danger-soft: #412631;
+  --missing: #131c2e;
+
+  --gradient-app: linear-gradient(to bottom, var(--bg), #111c34);
+  --gradient-toolbar: linear-gradient(to right, #18284a, #203a6b, #1e5e8a);
+  --gradient-primary: linear-gradient(to right, #2f55ee, #1368ad);
+  --gradient-primary-hover: linear-gradient(to right, #345cff, #1770ba);
+  --gradient-primary-pressed: linear-gradient(to right, #2545c2, #10588f);
+  --gradient-chip: linear-gradient(to right, #28457d, #3566b5);
+  --gradient-selection: linear-gradient(to right, #243b72, #2c559b);
+  --gradient-header: linear-gradient(to right, var(--panel-raised), #243457);
+  --gradient-warning-header: linear-gradient(to right, var(--warning-soft), var(--panel-alt));
+  --gradient-danger-header: linear-gradient(to right, var(--danger-soft), var(--panel-alt));
   --radius: 6px;
   --font-ui: -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --font-mono: "SF Mono", "Cascadia Mono", "Consolas", "Liberation Mono", monospace;
@@ -29,7 +65,7 @@ body {
 }
 
 body {
-  background: var(--bg);
+  background: var(--gradient-app);
   color: var(--text);
   font-family: var(--font-ui);
   font-size: 14px;
@@ -49,29 +85,83 @@ button {
   cursor: pointer;
 }
 
+button:disabled {
+  cursor: not-allowed;
+}
+
+input[type='checkbox'],
+input[type='radio'] {
+  accent-color: var(--control-accent);
+}
+
+::placeholder {
+  color: var(--text-faint);
+  opacity: 1;
+}
+
 ::selection {
   background: var(--accent-soft);
+  color: var(--text);
 }
 
 :focus-visible {
-  outline: 2px solid var(--accent);
+  outline: 2px solid var(--focus);
   outline-offset: 2px;
+}
+
+button.primary {
+  background: var(--action-background, var(--gradient-primary));
+  color: var(--action-text, var(--text));
+}
+
+button.primary:hover:not(:disabled) {
+  background: var(--action-hover, var(--gradient-primary-hover));
+}
+
+button.primary:active:not(:disabled) {
+  background: var(--action-pressed, var(--gradient-primary-pressed));
+}
+
+button.primary:disabled {
+  background: var(--disabled-surface);
+  color: var(--disabled-text);
+  border-color: var(--border);
+}
+
+button.primary:focus-visible {
+  outline-color: var(--accent-strong);
+}
+
+.warning-action {
+  --action-background: var(--warning);
+  --action-hover: var(--warning-hover);
+  --action-pressed: var(--warning-pressed);
+  --action-text: var(--bg);
+}
+
+.danger-action {
+  --action-background: var(--danger);
+  --action-hover: var(--danger-hover);
+  --action-pressed: var(--danger-pressed);
+  --action-text: var(--bg);
 }
 
 /* SortableJS adds these classes directly to DOM nodes it manages, outside
    Svelte's scoped styles, so they're defined globally here. */
 .sortable-ghost {
-  opacity: 0.4;
   background: var(--accent-soft) !important;
+  outline: 1px dashed var(--focus);
+  outline-offset: -1px;
 }
 
-.sortable-chosen .row-head {
-  background: var(--accent-soft);
+.sortable-chosen .row-head,
+.sortable-ghost .row-head {
+  background: var(--accent-soft) !important;
 }
 
 .sortable-drag {
   background: var(--panel-raised) !important;
-  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.4);
+  outline: 1px solid var(--focus);
+  outline-offset: -1px;
   border-radius: var(--radius);
-  opacity: 0.95;
 }

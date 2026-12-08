@@ -12,7 +12,7 @@
 //
 // Source cards are also compared with the number of BEGIN:VCARD lines. That is
 // separate from the round trip (a card lost during the first parse is stable
-// afterwards) and is reported as a warning; see AUDIT.md COR-1.
+// afterwards) and fails the run; see AUDIT.md COR-1.
 //
 // Run: node scripts/verify-vcard-roundtrip.mjs
 // Exit code 1 when a round-trip or wire-format difference is found.
@@ -27,9 +27,6 @@ import { isIdentical } from '../src/lib/duplicates.js'
 const EXAMPLES = new URL('../examples/', import.meta.url)
 const VERSIONS = ['3.0', '4.0']
 const MAX_OCTETS = 75
-
-// broken.vcf is intentionally invalid; cozy-vcard complains about it on stderr.
-console.error = () => {}
 
 let problems = 0
 let comparisons = 0
@@ -75,7 +72,8 @@ for (const name of files) {
 
   console.log(`\n${name}: ${contacts.length} card(s) parsed, ${sourceCards} BEGIN:VCARD line(s) in source`)
   if (sourceCards !== contacts.length) {
-    console.log(`  ! source: ${sourceCards - contacts.length} BEGIN:VCARD block(s) not parsed (AUDIT.md COR-1)`)
+    problems += 1
+    console.log(`  ✗ source: ${sourceCards} BEGIN:VCARD block(s), ${contacts.length} parsed (AUDIT.md COR-1)`)
   }
 
   for (const version of VERSIONS) {

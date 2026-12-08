@@ -6,10 +6,11 @@
 // embedded-photo syntax, charset cleanup) are canonicalized on both sides so
 // a correct export reports zero differences.
 
-import { getPropertyName, parsePhotoLine, parseVCardFile } from './vcard-parser.js'
+import { getPropertyName, parsePhotoLine, parseVCardFile, propertyGroup } from './vcard-parser.js'
 import { convertUnknownLine } from './vcard-writer.js'
 import { diffContacts } from './compare.js'
 import { isIdentical } from './duplicates.js'
+import { checkVcardText } from './vcard-check.js'
 
 export const MAX_VISIBLE_EXPORT_DIFFERENCES = 50
 
@@ -21,18 +22,22 @@ function canonicalType(type) {
   return String(type ?? '')
     .split(/[,;]/)
     .map((token) => token.trim().toLowerCase())
-    .filter((token) => token && token !== 'pref' && token !== 'internet')
+    .filter((token) => token && token !== 'internet')
     .sort()
     .join(',')
 }
 
-function canonicalUnknownLine(line, version, sourceVersion) {
+function canonicalUnknownLine(line, version, sourceVersion, retainedLines, report) {
   if (typeof line !== 'string') return ''
-  const converted = convertUnknownLine(line, version, sourceVersion)
+  if (!report && retainedLines.has(line)) return line
+  const converted = convertUnknownLine(line, version, sourceVersion, report)
   if (converted === null) return null
+  if (converted === line && retainedLines.has(line)) return line
   if (getPropertyName(converted) === 'PHOTO') {
     const parsed = parsePhotoLine(converted)
     if (parsed) {
+      const group = propertyGroup(converted)
+      const property = group ? `${group}.PHOTO` : 'PHOTO'
       const value = String(parsed.value ?? '')
       if (value.slice(0, 5).toLowerCase() === 'data:') {
         const comma = value.indexOf(',')
@@ -42,7 +47,7 @@ function canonicalUnknownLine(line, version, sourceVersion) {
             .split(';')[0]
             .trim()
             .toLowerCase()
-          return `PHOTO:${mime}:base64:${value.slice(comma + 1).replace(/\s+/g, '')}`
+          return `${property}:${mime}:base64:${value.slice(comma + 1).replace(/\s+/g, '')}`
         }
       }
       if (parsed.encoding === 'b' || parsed.encoding === 'base64') {
@@ -50,7 +55,7 @@ function canonicalUnknownLine(line, version, sourceVersion) {
           .toLowerCase()
           .split(/[,;]/)[0]
           .trim()
-        return `PHOTO:${type}:base64:${value.replace(/\s+/g, '')}`
+        return `${property}:${type}:base64:${value.replace(/\s+/g, '')}`
       }
     }
   }
@@ -63,9 +68,9 @@ function physicalLines(text) {
     .replace(/\r/g, '\n')
     .split('\n')
   const out = []
-  for (const line of lines) {
-    if ((line.startsWith(' ') || line.startsWith('\t')) && out.length) out[out.length - 1] += line.slice(1)
-    else out.push(line)
+  for (const [index, line] of lines.entries()) {
+    if ((line.startsWith(' ') || line.startsWith('\t')) && out.length) out[out.length - 1].text += line.slice(1)
+    else out.push({ text: line, number: index + 1 })
   }
   return out
 }
@@ -74,8 +79,22 @@ function physicalLines(text) {
  * base64 that was already in the source is passed through unchanged (the app
  * must never silently drop or rewrite an unknown line), so only newly written
  * invalid payloads count. */
-function syntaxDifferences(text, sourceList) {
+function syntaxDifferences(text, sourceList, retainedLines) {
   const differences = []
+  const lines = physicalLines(text)
+  const retainedLineNumbers = new Set()
+  if (retainedLines.size) {
+    for (const line of lines) if (retainedLines.has(line.text)) retainedLineNumbers.add(line.number)
+  }
+  const outputIssues = new Set(['missing-fn', 'missing-n', 'missing-version', 'quoted-printable-in-4.0', 'charset-in-4.0'])
+  if (text || sourceList.length) {
+    for (const issue of checkVcardText(text).issues) {
+      if (!outputIssues.has(issue.code)) continue
+      if ((issue.code === 'quoted-printable-in-4.0' || issue.code === 'charset-in-4.0') &&
+          retainedLineNumbers.has(issue.line)) continue
+      differences.push({ label: `Line ${issue.line} · Output syntax`, expected: 'Valid vCard syntax', actual: issue.message })
+    }
+  }
   const inherited = new Set()
   for (const contact of Array.isArray(sourceList) ? sourceList : []) {
     for (const line of Array.isArray(contact?.unknownLines) ? contact.unknownLines : []) {
@@ -91,16 +110,15 @@ function syntaxDifferences(text, sourceList) {
       }
     }
   }
-  const lines = physicalLines(text)
-  for (let i = 0; i < lines.length; i++) {
-    if (getPropertyName(lines[i]) !== 'PHOTO') continue
-    const parsed = parsePhotoLine(lines[i])
+  for (const line of lines) {
+    if (getPropertyName(line.text) !== 'PHOTO') continue
+    const parsed = parsePhotoLine(line.text)
     if (!parsed || (parsed.encoding !== 'b' && parsed.encoding !== 'base64')) continue
     const payload = String(parsed.value ?? '').replace(/\s+/g, '')
     if (inherited.has(payload)) continue
     if (!/^[A-Za-z0-9+/]*={0,2}$/.test(payload) || payload.length % 4 !== 0) {
       differences.push({
-        label: `Card line ${i + 1} · PHOTO`,
+        label: `Card line ${line.number} · PHOTO`,
         expected: 'Valid base64 for ENCODING=b',
         actual: payload.slice(0, 60),
       })
@@ -109,17 +127,30 @@ function syntaxDifferences(text, sourceList) {
   return differences
 }
 
-function canonicalContact(contact, version) {
+function canonicalContact(contact, version, retainedLines, report) {
   const source = contact && typeof contact === 'object' ? contact : {}
+  const convert = (line) => convertUnknownLine(line, version, source.sourceVersion,
+    report && ((message, preserved) => report(line, message, preserved)))
+  const canonicalRaw = (line) => line ? convert(line) : ''
   return {
     ...source,
     sourceVersion: version,
+    nRawLine: canonicalRaw(source.nRawLine),
+    orgRawLine: canonicalRaw(source.orgRawLine),
+    nicknameRawLine: canonicalRaw(source.nicknameRawLine),
+    primaryHeaders: source.sourceVersion === '2.1' && source.primaryHeaders
+      ? Object.fromEntries(Object.entries(source.primaryHeaders).map(([field, header]) => [field, convert(header)]))
+      : source.primaryHeaders,
     tel: asArray(source.tel).map((item) => ({ ...item, type: canonicalType(item?.type) })),
     email: asArray(source.email).map((item) => ({ ...item, type: canonicalType(item?.type) })),
     url: asArray(source.url).map((item) => ({ ...item, type: canonicalType(item?.type) })),
-    adr: asArray(source.adr).map((item) => ({ ...item, type: canonicalType(item?.type) })),
+    adr: asArray(source.adr).map((item) => ({
+      ...item, type: canonicalType(item?.type), rawLine: item?.rawLine ? convertUnknownLine(item.rawLine, '4.0') : '',
+    })),
+    extraModeledLines: asArray(source.extraModeledLines).map(convert),
     unknownLines: asArray(source.unknownLines)
-      .map((line) => canonicalUnknownLine(line, version, source.sourceVersion))
+      .map((line) => canonicalUnknownLine(line, version, source.sourceVersion, retainedLines,
+        report && ((message, preserved) => report(line, message, preserved))))
       .filter((line) => line !== null),
   }
 }
@@ -146,10 +177,20 @@ export function checkExportedContacts(contacts, text, version = '3.0') {
     return { differences: [parseErrorDifference()], count: 1, ok: false }
   }
 
-  const source = sourceList.map((contact) => canonicalContact(contact, target))
-  const parsed = reparsed.map((contact) => canonicalContact(contact, target))
+  const retainedLines = new Set()
+  const source = sourceList.map((contact, index) => canonicalContact(contact, target, retainedLines, (line, actual, preserved = true) => {
+    if (preserved) retainedLines.add(line)
+    differences.push({
+      label: 'Contact ' + (index + 1) + ' (' + String(contact?.fn ?? '').replace(/\s+/g, ' ').slice(0, 60) + ') · ' +
+        (getPropertyName(line) || 'Unrecognized line'),
+      kind: preserved ? 'retained-source' : 'omission',
+      expected: 'Convertible to vCard ' + target,
+      actual,
+    })
+  }))
+  const parsed = reparsed.map((contact) => canonicalContact(contact, target, retainedLines))
 
-  differences.push(...syntaxDifferences(text, sourceList))
+  differences.push(...syntaxDifferences(text, sourceList, retainedLines))
 
   if (source.length !== parsed.length) {
     differences.push({

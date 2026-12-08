@@ -1,9 +1,10 @@
 <script>
   import { createEventDispatcher, onDestroy } from 'svelte'
-  import ContactEditor from './ContactEditor.svelte'
-  import { updateContact, toggleSelect } from '../lib/file-state.js'
+  import { toggleSelect } from '../lib/file-state.js'
   import { getCategories } from '../lib/categories.js'
-  import { getBirthday, getPhotoInfo } from '../lib/media-fields.js'
+  import { getBirthday } from '../lib/media-fields.js'
+  import { isPhotoLine } from '../lib/vcard-parser.js'
+  import { runAnalysis } from '../lib/analysis.js'
 
   export let contact
   export let fileId
@@ -13,72 +14,42 @@
 
   let open = false
   let showRaw = false
-  let editing = false
   let photoUrl = ''
-  let photoBytes = null
-  let photo = { kind: 'none', bytes: null, mimeType: '' }
-  let photoSource = null
-
-  /** The PHOTO line text changes only when the photo changes. When a contact
-   * has no PHOTO line, fall back to object identity so an edit still
-   * refreshes the row. */
-  function photoKey(value) {
-    const lines = value?.unknownLines
-    if (Array.isArray(lines)) {
-      let key = ''
-      for (const line of lines) {
-        if (typeof line === 'string' && /(?:^|\.)PHOTO[;:]/i.test(line)) key += `${line}\n`
-      }
-      if (key) return key
-    }
-    return value
-  }
+  let photo = { kind: 'none' }
+  let photoSource = []
+  let photoToken = 0
 
   $: groups = getCategories(contact)
   $: birthday = getBirthday(contact)
-  $: source = open ? photoKey(contact) : null
+  $: loadPhoto(open ? contact.unknownLines.filter(isPhotoLine) : [])
 
-  $: if (!open) {
-    photo = { kind: 'none', bytes: null, mimeType: '' }
-    photoSource = null
+  function clearPhoto() {
+    if (photoUrl) URL.revokeObjectURL(photoUrl)
+    photoUrl = ''
   }
 
-  $: if (open && source !== photoSource) {
-    photoSource = source
-    photo = getPhotoInfo(contact)
-  }
-
-  $: {
-    if (!open || photo.kind !== 'embedded' || !photo.bytes) {
-      if (photoUrl) {
-        URL.revokeObjectURL(photoUrl)
-        photoUrl = ''
-        photoBytes = null
-      }
-    } else if (photo.bytes !== photoBytes) {
-      if (photoUrl) URL.revokeObjectURL(photoUrl)
-      photoUrl = URL.createObjectURL(new Blob([photo.bytes], { type: photo.mimeType }))
-      photoBytes = photo.bytes
+  async function loadPhoto(lines) {
+    if (lines.length === photoSource.length && lines.every((line, index) => line === photoSource[index])) return
+    photoSource = lines
+    const token = ++photoToken
+    clearPhoto()
+    photo = { kind: lines.length ? 'loading' : 'none' }
+    if (!lines.length) return
+    try {
+      const result = await runAnalysis('thumbnail', [lines])
+      if (token !== photoToken) return
+      photo = result
+      if (result.blob) photoUrl = URL.createObjectURL(result.blob)
+    } catch {
+      if (token === photoToken) photo = { kind: 'invalid' }
     }
   }
 
   onDestroy(() => {
-    if (photoUrl) URL.revokeObjectURL(photoUrl)
+    photoToken += 1
+    clearPhoto()
   })
 
-  function startEdit() {
-    open = true
-    editing = true
-  }
-
-  function handleSave(updatedContact) {
-    updateContact(fileId, contact.id, updatedContact)
-    editing = false
-  }
-
-  function handleCancel() {
-    editing = false
-  }
 </script>
 
 <div class="row" class:open class:selected={selected} data-contact-id={contact.id}>
@@ -120,9 +91,6 @@
 
   {#if open}
     <div class="details">
-      {#if editing}
-        <ContactEditor {contact} onSave={handleSave} onCancel={handleCancel} />
-      {:else}
         <div class="grid">
           <div class="field">
             <span class="label">Name</span>
@@ -207,7 +175,7 @@
           <button class="raw-toggle" on:click={() => (showRaw = !showRaw)}>
             {showRaw ? 'Hide' : 'Show'} original source{contact.edited ? ' (pre-edit)' : ''}
           </button>
-          <button class="edit-btn" on:click={startEdit}>Edit</button>
+          <button class="edit-btn primary" on:click={() => dispatch('edit', contact)}>Edit</button>
         </div>
         {#if showRaw}
           {#if contact.edited}
@@ -215,7 +183,6 @@
           {/if}
           <pre class="raw">{contact.raw}</pre>
         {/if}
-      {/if}
     </div>
   {/if}
 </div>
@@ -231,13 +198,12 @@
   }
 
   .row.selected .row-head {
-    background: var(--accent-soft);
+    background: var(--row-selected);
   }
 
   .select-box {
     flex-shrink: 0;
     width: 30px;
-    accent-color: var(--accent);
     cursor: pointer;
   }
 
@@ -272,7 +238,7 @@
     padding: 9px 14px 9px 0;
   }
 
-  .summary:hover {
+  .row-head:hover {
     background: var(--panel-alt);
   }
 
@@ -284,8 +250,7 @@
 
   .fn {
     font-weight: 600;
-    flex-shrink: 0;
-    min-width: 160px;
+    min-width: min(160px, 40%);
     max-width: 260px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -295,7 +260,6 @@
   .org {
     color: var(--text-muted);
     font-size: 12.5px;
-    flex-shrink: 0;
     max-width: 200px;
     overflow: hidden;
     text-overflow: ellipsis;
@@ -305,7 +269,6 @@
   .groups {
     display: flex;
     gap: 4px;
-    flex-shrink: 0;
     max-width: 260px;
     overflow: hidden;
   }
@@ -329,8 +292,8 @@
   }
 
   .badge.warn {
-    color: var(--warn);
-    background: var(--warn-soft);
+    color: var(--warning);
+    background: var(--warning-soft);
   }
 
   .badge.edited {
@@ -421,17 +384,11 @@
 
   .edit-btn {
     margin-top: 12px;
-    background: var(--accent);
-    color: #201405;
     border: none;
     font-weight: 600;
     border-radius: var(--radius);
     padding: 4px 12px;
     font-size: 12px;
-  }
-
-  .edit-btn:hover {
-    background: var(--accent-strong);
   }
 
   .raw-note {
@@ -453,5 +410,22 @@
     word-break: break-word;
     max-height: 260px;
     overflow-y: auto;
+  }
+
+  .row.selected {
+    border-bottom-color: var(--border-control);
+  }
+
+  .row.selected .row-head:hover {
+    background: var(--row-selected-hover);
+  }
+
+  .row-head button:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .drag-handle:active {
+    cursor: grabbing;
+    color: var(--accent-strong);
   }
 </style>

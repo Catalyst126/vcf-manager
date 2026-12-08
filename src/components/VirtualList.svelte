@@ -9,15 +9,15 @@
   export let fileId = ''
 
   let el = null
+  let track = null
   let viewportHeight = 0
-  let scrollTop = 0
   let rows = []
   let totalHeight = 0
   let frame = 0
   const heights = new Map()
 
-  export function getScroller() {
-    return el
+  export function getDropTarget() {
+    return track
   }
 
   function heightOf(item) {
@@ -26,11 +26,23 @@
 
   function layout() {
     if (!el) return
-    scrollTop = el.scrollTop
+    const scrollTop = el.scrollTop
     const useWindow = items.length > threshold
     const min = useWindow ? scrollTop - overscan * estimate : -Infinity
     const max = useWindow ? scrollTop + viewportHeight + overscan * estimate : Infinity
     const next = []
+    if (heights.size === 0 && estimate > 0) {
+      // Collapsed rows use the estimate, so only visit the visible window.
+      const first = useWindow ? Math.max(0, Math.ceil(min / estimate) - 1) : 0
+      const end = Math.min(items.length, Math.floor(max / estimate) + 1)
+      for (let index = first; index < end; index += 1) {
+        next.push({ item: items[index], top: index * estimate })
+      }
+      rows = next
+      totalHeight = items.length * estimate
+      return
+    }
+
     let top = 0
     for (const item of items) {
       const height = heightOf(item)
@@ -49,25 +61,26 @@
     })
   }
 
-  function onScroll() {
-    scrollTop = el?.scrollTop ?? 0
-    scheduleLayout()
-  }
+  const rowObserver = new ResizeObserver((entries) => {
+    let changed = false
+    for (const entry of entries) {
+      const rowKey = entry.target.dataset.rowKey
+      const height = entry.borderBoxSize?.[0]?.blockSize ?? entry.target.getBoundingClientRect().height
+      if (height <= 0 || height === (heights.get(rowKey) ?? estimate)) continue
+      if (height === estimate) heights.delete(rowKey)
+      else heights.set(rowKey, height)
+      changed = true
+    }
+    if (changed) scheduleLayout()
+  })
 
   function measure(node) {
     const rowKey = node.dataset.rowKey
-    const observer = new ResizeObserver(() => {
-      const height = node.getBoundingClientRect().height
-      if (height > 0 && heights.get(rowKey) !== height) {
-        heights.set(rowKey, height)
-        scheduleLayout()
-      }
-    })
-    observer.observe(node)
+    rowObserver.observe(node, { box: 'border-box' })
     return {
       destroy() {
-        observer.disconnect()
-        heights.delete(rowKey)
+        rowObserver.unobserve(node)
+        if (heights.delete(rowKey)) scheduleLayout()
       },
     }
   }
@@ -91,27 +104,29 @@
   })
 
   onDestroy(() => {
+    rowObserver.disconnect()
+    heights.clear()
     if (frame) cancelAnimationFrame(frame)
   })
 </script>
 
-<div class="virtual-list" bind:this={el} data-file-id={fileId} on:scroll={onScroll}>
-  <div class="track" style={`height:${totalHeight}px`}>
+<div class="virtual-list" bind:this={el} data-file-id={fileId} on:scroll={scheduleLayout}>
+  <div class="track" bind:this={track} data-file-id={fileId} style={`height:${totalHeight}px`}>
     {#each rows as row (key(row.item))}
       <div
         class="virtual-row"
         data-row-key={key(row.item)}
         data-contact-id={key(row.item)}
-        style={`transform:translateY(${row.top}px)`}
+        style={`top:${row.top}px`}
         use:measure
       >
         <slot item={row.item} />
       </div>
     {/each}
+    {#if items.length === 0}
+      <div class="virtual-empty"><slot name="empty" /></div>
+    {/if}
   </div>
-  {#if items.length === 0}
-    <div class="virtual-empty"><slot name="empty" /></div>
-  {/if}
 </div>
 
 <style>
@@ -120,11 +135,13 @@
     overflow-y: auto;
     min-height: 0;
     position: relative;
+    background: var(--row);
   }
 
   .track {
     position: relative;
     width: 100%;
+    min-height: 100%;
   }
 
   .virtual-row {

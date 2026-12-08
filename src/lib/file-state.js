@@ -4,8 +4,9 @@
 // so v0.2.0 can add side-by-side / tab layouts without changing this shape.
 
 import { writable, derived, get } from 'svelte/store'
-import { parseVCardFile } from './vcard-parser.js'
-import { checkVcardText, decodeVcardBytes } from './vcard-check.js'
+import { MAX_VCARD_FILE_CHARS } from './vcard-parser.js'
+import { editStructuredLine } from './vcard-writer.js'
+import { inspectVcardBytes } from './vcard-check.js'
 import { newId } from './id.js'
 import { hasUid } from './contact-identity.js'
 import { categoriesEqual, combineCategories, getCategories, setCategories } from './categories.js'
@@ -191,11 +192,15 @@ export function isDirty(file) {
   return !file || file.revision !== file.savedRevision
 }
 
+export function isExportUnverified(file) {
+  return file?.unverifiedExportRevision != null && file.unverifiedExportRevision === file.revision
+}
+
 /** Ids of every open file that would lose changes if the tab closed. */
 export const dirtyFiles = derived(files, ($files) =>
   new Set(
     $files
-      .filter((f) => isDirty(f) || (f.unverifiedExportRevision != null && f.unverifiedExportRevision === f.revision))
+      .filter((f) => isDirty(f) || isExportUnverified(f))
       .map((f) => f.id)
   )
 )
@@ -214,25 +219,27 @@ function readAsBytes(file) {
   })
 }
 
-/** Load one or more File objects (from an <input type=file> or drop event).
- * Reads and parses every file at once; results are appended in input order. */
-export async function loadFiles(fileList) {
+/** Bound outstanding reads and retain the order in which the files were picked. */
+export async function loadFiles(fileList, inspect = inspectVcardBytes, onError = () => {}) {
   const incoming = Array.from(fileList)
-  const parsed = await Promise.all(
-    incoming.map(async (file) => {
-      const bytes = await readAsBytes(file)
-      const decoded = decodeVcardBytes(bytes)
-      const { contacts, warnings, versionsSeen } = parseVCardFile(decoded.text)
-      return {
-        name: file.name,
-        size: file.size,
-        contacts,
-        warnings,
-        versionsSeen,
-        check: checkVcardText(decoded.text),
+  const parsed = []
+  for (let start = 0; start < incoming.length; start += 2) {
+    const batch = await Promise.all(incoming.slice(start, start + 2).map(async (file) => {
+      if (file.size > MAX_VCARD_FILE_CHARS) {
+        onError(`${file.name}: file exceeds the 20 MiB import limit.`)
+        return null
       }
-    })
-  )
+      try {
+        const bytes = await readAsBytes(file)
+        const result = await inspect(bytes)
+        return { name: file.name, size: file.size, ...result }
+      } catch {
+        onError(`${file.name}: could not read the file.`)
+        return null
+      }
+    }))
+    parsed.push(...batch.filter(Boolean))
+  }
 
   const loaded = parsed.map((entry) => {
     const revision = newRevision()
@@ -304,11 +311,11 @@ export function setActiveFile(id) {
 
 /** The current in-memory state is now on its way to disk. The browser cannot
  * confirm that a download finished, so this records "export was started". */
-export function markExported(fileId) {
+export function markExported(fileId, revision) {
   files.update((current) =>
     current.map((f) => {
-      if (f.id !== fileId) return f
-      if (f.savedRevision === f.revision && f.unverifiedExportRevision === f.revision) return f
+      if (f.id !== fileId || (revision != null && f.revision !== revision)) return f
+      if (!isDirty(f) && isExportUnverified(f)) return f
       savedRevisionByFileId.set(fileId, f.revision)
       return { ...f, savedRevision: f.revision, unverifiedExportRevision: f.revision }
     })
@@ -334,7 +341,7 @@ export const pendingClose = writable(null)
 export function requestCloseFile(fileId) {
   const file = get(files).find((f) => f.id === fileId)
   if (!file) return
-  if (isDirty(file)) pendingClose.set({ fileId: file.id, fileName: file.name })
+  if (isDirty(file) || isExportUnverified(file)) pendingClose.set({ fileId: file.id, fileName: file.name })
   else closeFile(fileId)
 }
 
@@ -389,14 +396,27 @@ function sameContact(a, b) {
 export function updateContact(fileId, contactId, updatedContact) {
   if (!fileId || !contactId || !updatedContact) return false
   let changed = false
-  const storedContact = JSON.parse(JSON.stringify(updatedContact))
   commit('Edit contact', (current) => {
     const file = current.find((f) => f.id === fileId)
     if (!file) return current
     const original = file.contacts.find((c) => c.id === contactId)
     if (!original) return current
     // Saving without changing a value must not create an undo step.
-    if (sameContact(original, storedContact)) return current
+    if (sameContact(original, updatedContact)) return current
+    const storedContact = { ...structuredClone({ ...updatedContact, raw: undefined }), raw: original.raw }
+    if (storedContact.nRawLine) {
+      storedContact.nRawLine = editStructuredLine(storedContact.nRawLine, original.n, storedContact.n,
+        ['family', 'given', 'additional', 'prefix', 'suffix'])
+    }
+    if (original.org !== storedContact.org) delete storedContact.orgRawLine
+    if (original.nickname !== storedContact.nickname) delete storedContact.nicknameRawLine
+    for (const address of storedContact.adr ?? []) {
+      const previous = original.adr?.find((entry) => entry.id === address.id)
+      if (address.rawLine && previous) {
+        address.rawLine = editStructuredLine(address.rawLine, previous, address,
+          ['poBox', 'ext', 'street', 'city', 'region', 'postalCode', 'country'])
+      }
+    }
     changed = true
     return current.map((f) =>
       f.id === fileId
@@ -592,7 +612,9 @@ export function batchSetField(fileId, contactIds, fieldKey, value) {
           ? {
               ...f,
               contacts: f.contacts.map((c) =>
-                idSet.has(c.id) ? { ...c, [fieldKey]: value, edited: true } : c
+                idSet.has(c.id)
+                  ? { ...c, [fieldKey]: value, ...(fieldKey === 'org' && c.org !== value ? { orgRawLine: '' } : {}), edited: true }
+                  : c
               ),
               revision: newRevision(),
             }

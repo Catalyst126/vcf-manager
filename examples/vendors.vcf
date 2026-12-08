@@ -5,11 +5,11 @@ N:Apple;Alice;;;
 ORG:Apple Example
 TITLE:Owner
 NOTE:Standard fields on this card must never appear in the vendor list.
-TEL;TYPE=CELL:+1 555 0100
-item1.TEL;TYPE=CELL:+1 555 0101
+TEL;TYPE=CELL:+1 202 555 0140
+item1.TEL;TYPE=CELL:+1 202 555 0141
 item1.X-ABLabel:Mother
 EMAIL;TYPE=HOME:alice@example.com
-ADR;TYPE=HOME:;;1 Apple Way;Springfield;IL;62704;USA
+ADR;TYPE=HOME:;;4 Fixture Street;Testville;CA;00000;US
 URL:https://example.com/alice
 UID:apple-card-1
 X-ABUID:apple-card-1
@@ -25,7 +25,7 @@ BEGIN:VCARD
 VERSION:3.0
 FN:Bob Android
 N:Android;Bob;;;
-TEL;TYPE=CELL:+1 555 0200
+TEL;TYPE=CELL:+1 202 555 0154
 EMAIL:bob@example.com
 X-ANDROID-CUSTOM:vnd.android.cursor.item/nickname;Bob;1
 X-PHONETIC-FIRST-NAME:Bobb
@@ -37,7 +37,7 @@ VERSION:3.0
 FN:Carol Microsoft
 N:Microsoft;Carol;;;
 ORG:Contoso
-TEL;TYPE=WORK:+1 555 0300
+TEL;TYPE=WORK:+1 202 555 0155
 EMAIL:carol@contoso.example
 X-MS-IMADDRESS:sip:carol@contoso.example
 X-MS-OL-DEFAULT-POSTAL-ADDRESS:1234567890

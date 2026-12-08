@@ -4,7 +4,7 @@
 // contact: it only reports problems. `checkVcardText` must never throw, no
 // matter what bytes reached the decoder.
 
-import { getPropertyName } from './vcard-parser.js'
+import { continuationEncoding, getPropertyName, isBase64Continuation, isPropertyStart, parseVCardFile } from './vcard-parser.js'
 
 export const MAX_VISIBLE_ISSUES = 100
 const MAX_STORED_ISSUES = 2000
@@ -47,6 +47,10 @@ function countReplacementCharacters(text) {
  * Returns the decoded text and how many U+FFFD replacement characters it
  * contains, so the UI can tell the user the import was lossy. */
 export function decodeVcardBytes(bytes) {
+  return decodeFile(bytes, false)
+}
+
+function decodeFile(bytes, forImport) {
   let view
   try {
     if (bytes instanceof Uint8Array) view = bytes
@@ -85,7 +89,26 @@ export function decodeVcardBytes(bytes) {
     }
   }
 
-  return { text, encoding, bom, replacementCount: countReplacementCharacters(text) }
+  const replacementCount = countReplacementCharacters(text)
+  let byteEncoded = false
+  // Keep original octets until their property headers can supply CHARSET.
+  // ASCII-only files (including ordinary QP) need no second decoding pass.
+  const rawCharset = forImport && !bom && /^VERSION:2\.1\s*$/im.test(text) &&
+    /^[^:\r\n]+;CHARSET=[^:\r\n]+:[^\r\n]*[^\x00-\x7f\r\n]/im.test(text)
+  if (forImport && encoding === 'utf-8' && (rawCharset || replacementCount > 0)) {
+    const chunks = []
+    for (let i = start; i < view.length; i += 8192) {
+      chunks.push(String.fromCharCode(...view.subarray(i, i + 8192)))
+    }
+    text = chunks.join('')
+    byteEncoded = true
+  }
+  return { text, encoding, bom, replacementCount, ...(byteEncoded ? { byteEncoded } : {}) }
+}
+
+export function inspectVcardBytes(bytes) {
+  const { text, byteEncoded } = decodeFile(bytes, true)
+  return { ...parseVCardFile(text, { byteEncoded }), check: checkVcardText(text) }
 }
 
 function isBeginLine(line) {
@@ -181,6 +204,8 @@ export function checkVcardText(rawText) {
     const seenUids = new Map()
     let card = null
     let cardIndex = 0
+    let previous = ''
+    let continuation
 
     function finishCard(current) {
       let hasFn = false
@@ -280,6 +305,7 @@ export function checkVcardText(rawText) {
       if (line === '') continue
 
       if (isBeginLine(line)) {
+        previous = ''
         if (card) {
           add(
             'error',
@@ -316,8 +342,23 @@ export function checkVcardText(rawText) {
       if (!card) continue
       // Once a card is over the retention cap, stop doing per-line work.
       if (card.overflow) continue
-      if (line.startsWith(' ') || line.startsWith('\t')) continue
-      if (line.trim() === '') continue
+      if (!line) {
+        previous = ''
+        continue
+      }
+      const folded = /^[ \t]/.test(line)
+      if (previous && (folded || previous.endsWith('=') || !line.includes(':'))) {
+        continuation ??= continuationEncoding(previous, card.version === '2.1')
+        if (folded || (continuation === 'base64' && isBase64Continuation(line)) ||
+            (continuation === 'quoted-printable' && previous.endsWith('=') && !isPropertyStart(line))) {
+          // Only the last physical line matters once we know the encoding.
+          previous = line
+          continue
+        }
+      }
+      if (folded) continue
+      previous = line
+      continuation = undefined
 
       if (line.indexOf(':') === -1) {
         add('error', 'line-without-colon', lineNumber, card.index, 'This line has no colon.')

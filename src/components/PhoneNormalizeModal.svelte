@@ -167,7 +167,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -175,10 +175,9 @@
   }
 
   .dialog {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--gradient-header) top / 100% 42px no-repeat var(--panel-raised);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
     padding: 16px 18px;
     width: 760px;
     max-width: calc(100vw - 32px);
@@ -217,7 +216,6 @@
   }
 
   .check input {
-    accent-color: var(--accent);
     flex-shrink: 0;
   }
 
@@ -231,8 +229,8 @@
 
   .country-filter,
   .country-select {
-    background: var(--bg);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
     color: var(--text);
     font-size: 12.5px;
@@ -251,7 +249,7 @@
   .note {
     margin: 0;
     font-size: 11.5px;
-    color: var(--warn);
+    color: var(--warning);
     flex-basis: 100%;
   }
 
@@ -320,7 +318,7 @@
   }
 
   .after {
-    color: var(--accent);
+    color: var(--success);
   }
 
   .skipped {
@@ -344,7 +342,7 @@
   }
 
   .skip-reason {
-    color: var(--warn);
+    color: var(--warning);
   }
 
   .skip-example {
@@ -376,21 +374,11 @@
 
   .ghost:hover {
     color: var(--text);
+    background: var(--panel-alt);
   }
 
   .primary {
-    background: var(--accent);
-    color: #201405;
-    border-color: var(--accent);
+    border-color: var(--border-control);
     font-weight: 600;
-  }
-
-  .primary:hover:not(:disabled) {
-    background: var(--accent-strong);
-  }
-
-  .primary:disabled {
-    color: var(--text-faint);
-    cursor: not-allowed;
   }
 </style>

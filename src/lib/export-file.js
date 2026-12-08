@@ -29,7 +29,7 @@ function planFor(fileName, contacts, version, extra) {
 export function buildFileExportPlan(file, version = '3.0') {
   if (!file || !Array.isArray(file.contacts)) return null
   const target = targetVersion(version)
-  return planFor(file.name, file.contacts, target, { fileId: file.id, markSaved: true })
+  return planFor(file.name, file.contacts, target, { fileId: file.id, revision: file.revision, markSaved: true })
 }
 
 /** Build the selected-contact export plan without touching the DOM or store. */
@@ -45,7 +45,7 @@ export function buildSelectedExportPlan(file, selectedIds, version = '3.0') {
 export function downloadExportPlan(plan) {
   if (!plan) return false
   downloadTextFile(plan.fileName, plan.text)
-  if (plan.markSaved && plan.fileId) markExported(plan.fileId)
+  if (plan.markSaved && plan.fileId) markExported(plan.fileId, plan.revision)
   return true
 }
 

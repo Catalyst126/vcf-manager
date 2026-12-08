@@ -3,6 +3,7 @@
   import { get } from 'svelte/store'
   import Sortable from 'sortablejs'
   import ContactRow from './ContactRow.svelte'
+  import ContactEditor from './ContactEditor.svelte'
   import VirtualList from './VirtualList.svelte'
   import BatchEditModal from './BatchEditModal.svelte'
   import GroupEditModal from './GroupEditModal.svelte'
@@ -13,10 +14,13 @@
   import PhoneNormalizeModal from './PhoneNormalizeModal.svelte'
   import FileCheckModal from './FileCheckModal.svelte'
   import ExportCheckModal from './ExportCheckModal.svelte'
-  import { popover, rememberModalTrigger } from './modal.js'
+  import { modal, popover, rememberModalTrigger } from './modal.js'
   import {
     requestCloseFile,
     isDirty,
+    isExportUnverified,
+    confirmExported,
+    updateContact,
     DRAG_GROUP,
     batchCopyToFile,
     batchMoveToFile,
@@ -37,11 +41,10 @@
     normalizePhonesForContacts,
   } from '../lib/file-state.js'
   import { collectGroupCounts, getCategories } from '../lib/categories.js'
-  import { findDuplicateGroups } from '../lib/duplicates.js'
   import { settings } from '../lib/settings.js'
-  import { exportOpenFile, exportSelectedContacts, downloadExportPlan } from '../lib/export-file.js'
-  import { checkVcardText, checkBannerText } from '../lib/vcard-check.js'
-  import { serializeVCardFile } from '../lib/vcard-writer.js'
+  import { downloadExportPlan } from '../lib/export-file.js'
+  import { checkBannerText } from '../lib/vcard-check.js'
+  import { runAnalysis } from '../lib/analysis.js'
 
   export let file
   export let showHeader = false
@@ -84,78 +87,71 @@
   let checkBusy = false
   let exporting = false
   let busyMessage = ''
+  let editingContact = null
+  let panelGeneration = 0
 
   // Menu items unmount when their menu closes, so remember the stable
   // trigger button in the same menu wrapper before opening a dialog.
-  function rememberMenuTrigger() {
+  function menuTrigger() {
     const active = document.activeElement
     const wrap = active?.closest?.('.menu-wrap')
-    rememberModalTrigger(wrap?.querySelector('button') ?? active)
+    return wrap?.querySelector('button') ?? active
   }
 
-  async function exportFile(version = '3.0') {
-    if (exporting) return
-    rememberMenuTrigger()
+  function rememberMenuTrigger() {
+    rememberModalTrigger(menuTrigger())
+  }
+
+  async function exportFile(version, selected = false) {
+    if (exporting || checkBusy) return
+    const snapshot = file
+    const generation = panelGeneration
+    const trigger = menuTrigger()
     exportMenuOpen = false
-    panelError = ''
-    exporting = true
-    busyMessage = 'Preparing export…'
-    let paused = false
-    try {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      const started = exportOpenFile(file, version, {
-        onDifferences: (plan) => {
-          paused = true
-          exportCheckPlan = plan
-        },
-      })
-      if (!started && !paused) panelError = 'The export could not start.'
-    } catch {
-      panelError = 'The export failed.'
-    } finally {
-      exporting = false
-      busyMessage = ''
-    }
-    if (!paused) rememberModalTrigger(null)
-  }
-
-  async function exportSelected(version = '3.0') {
-    if (exporting) return
-    rememberMenuTrigger()
     selectedExportMenuOpen = false
     panelError = ''
     exporting = true
     busyMessage = 'Preparing export…'
-    let paused = false
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      const started = exportSelectedContacts(file, sel, version, {
-        onDifferences: (plan) => {
-          paused = true
-          exportCheckPlan = plan
-        },
-      })
-      if (!started && !paused) panelError = 'The selected contacts could not be exported.'
+      const plan = selected
+        ? await runAnalysis('buildSelectedExportPlan', [snapshot, sel, version])
+        : await runAnalysis('buildFileExportPlan', [snapshot, version])
+      if (generation !== panelGeneration) return
+      if (file.revision !== snapshot.revision) {
+        panelError = 'The file changed while the export was prepared. Export it again.'
+      } else if (plan && !plan.check.ok) {
+        rememberModalTrigger(trigger)
+        exportCheckPlan = plan
+      } else if (!downloadExportPlan(plan)) panelError = 'The export could not start.'
     } catch {
-      panelError = 'The export failed.'
+      if (generation === panelGeneration) panelError = 'The export failed.'
     } finally {
-      exporting = false
-      busyMessage = ''
+      if (generation === panelGeneration) {
+        exporting = false
+        busyMessage = ''
+      }
     }
-    if (!paused) rememberModalTrigger(null)
   }
 
   function downloadCheckedExport() {
     const plan = exportCheckPlan
     exportCheckPlan = null
-    if (plan) downloadExportPlan(plan)
+    try {
+      if (!downloadExportPlan(plan)) panelError = 'The export could not start.'
+    } catch {
+      panelError = 'The export failed.'
+    }
   }
 
   async function openFileCheck() {
-    rememberMenuTrigger()
+    if (checkBusy || exporting) return
+    const trigger = menuTrigger()
+    const generation = panelGeneration
+    const snapshot = file
     uidMenuOpen = false
     panelError = ''
     if (file.check) {
+      rememberModalTrigger(trigger)
       checkData = file.check
       checkOpen = true
       return
@@ -163,15 +159,18 @@
     checkBusy = true
     busyMessage = 'Checking file…'
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      checkData = checkVcardText(serializeVCardFile(file.contacts))
+      const result = await runAnalysis('checkContacts', [snapshot.contacts])
+      if (generation !== panelGeneration || snapshot.revision !== file.revision) return
+      checkData = result
+      rememberModalTrigger(trigger)
       checkOpen = true
     } catch {
-      panelError = 'Could not check this file.'
-      rememberModalTrigger(null)
+      if (generation === panelGeneration) panelError = 'Could not check this file.'
     } finally {
-      checkBusy = false
-      busyMessage = ''
+      if (generation === panelGeneration) {
+        checkBusy = false
+        busyMessage = ''
+      }
     }
   }
 
@@ -188,6 +187,8 @@
   $: ungroupedCount = ungroupedContacts.length
   $: if (file.id !== lastFileId) {
     lastFileId = file.id
+    panelGeneration += 1
+    editingContact = null
     uidMenuOpen = false
     uidMessage = ''
     groupFilter = ''
@@ -361,19 +362,24 @@
       return
     }
     uidMenuOpen = true
-    if (duplicateScanRevision === file.revision) return
+    if (scanningDuplicates || duplicateScanRevision === file.revision) return
     duplicateScanError = ''
     scanningDuplicates = true
     const revision = file.revision
+    const generation = panelGeneration
     try {
-      await new Promise((resolve) => setTimeout(resolve, 0))
-      duplicateGroupsCount = findDuplicateGroups(file.contacts).length
-      if (file.revision === revision) duplicateScanRevision = revision
+      const count = await runAnalysis('duplicateCount', [file.contacts])
+      if (generation === panelGeneration && file.revision === revision) {
+        duplicateGroupsCount = count
+        duplicateScanRevision = revision
+      }
     } catch {
-      duplicateGroupsCount = null
-      duplicateScanError = 'Could not scan for duplicates.'
+      if (generation === panelGeneration && file.revision === revision) {
+        duplicateGroupsCount = null
+        duplicateScanError = 'Could not scan for duplicates.'
+      }
     } finally {
-      scanningDuplicates = false
+      if (generation === panelGeneration) scanningDuplicates = false
     }
   }
 
@@ -446,19 +452,21 @@
   }
 
   onMount(() => {
-    listEl = virtualList?.getScroller()
+    listEl = virtualList?.getDropTarget()
     if (!listEl) return
     sortable = Sortable.create(listEl, {
       group: { name: DRAG_GROUP, pull: 'clone', put: true },
       handle: '.drag-handle',
       draggable: '.virtual-row',
       sort: false, // reordering contacts within a file isn't a feature yet
-      animation: 150,
       onAdd(evt) {
         const contactId = evt.item.dataset.contactId
         const sourceFileId = evt.from.dataset.fileId
         const targetFileId = evt.to.dataset.fileId
-        evt.item.remove() // Svelte owns the list DOM; let the store update re-render it
+        // Sortable moves the original to the destination and leaves a clone
+        // at the source. Restore the Svelte-owned row before changing state.
+        if (evt.clone?.parentNode === evt.from) evt.clone.replaceWith(evt.item)
+        else evt.from.insertBefore(evt.item, evt.from.children[evt.oldIndex] ?? null)
 
         // If the dragged row is part of an active multi-selection in its
         // source file, the whole selection moves/copies together.
@@ -479,8 +487,28 @@
     })
   })
 
-  onDestroy(() => sortable?.destroy())
+  onDestroy(() => {
+    panelGeneration += 1
+    sortable?.destroy()
+  })
+
+  function cancelEdit() {
+    editingContact = null
+  }
+
+  function saveContact(contact) {
+    updateContact(file.id, contact.id, contact)
+    cancelEdit()
+  }
+
+  function warnAboutDraft(event) {
+    if (!editingContact) return
+    event.preventDefault()
+    event.returnValue = ''
+  }
 </script>
+
+<svelte:window on:beforeunload={warnAboutDraft} />
 
 <div class="panel">
   {#if showHeader}
@@ -522,7 +550,7 @@
     </select>
     <span class="count">{visible.length} / {file.contacts.length} contacts</span>
     <div class="menu-wrap" use:clickOutsideExport>
-      <button class="export-btn" disabled={file.contacts.length === 0 || exporting} on:click={() => exportFile('3.0')}>
+      <button class="export-btn primary" disabled={file.contacts.length === 0 || exporting} on:click={() => exportFile('3.0')}>
         Export (.vcf, 3.0)
       </button>
       <button
@@ -545,6 +573,8 @@
     </div>
     {#if dirty}
       <span class="dirty-label">Unsaved changes</span>
+    {:else if isExportUnverified(file)}
+      <button class="batch-btn" on:click={() => confirmExported(file.id)}>Confirm download</button>
     {/if}
 
     <div class="menu-wrap" use:clickOutside>
@@ -615,7 +645,7 @@
   {/if}
 
   {#if busyMessage}
-    <div class="uid-message" role="status">{busyMessage}</div>
+    <div class="uid-message busy" role="status">{busyMessage}</div>
   {/if}
 
   {#if panelError}
@@ -643,10 +673,10 @@
       <button class="batch-btn" on:click={() => (groupEditOpen = true)}>Groups…</button>
       <div class="menu-wrap" use:clickOutsideSelectedExport>
         <button
-          class="batch-btn"
+          class="batch-btn primary"
           title="Includes selected contacts hidden by the filter."
           disabled={sel.size === 0 || exporting}
-          on:click={() => exportSelected('3.0')}
+          on:click={() => exportFile('3.0', true)}
         >
           Export selected ({sel.size})
         </button>
@@ -662,7 +692,7 @@
         </button>
         {#if selectedExportMenuOpen}
           <div class="menu" role="menu" use:popover={() => (selectedExportMenuOpen = false)}>
-            <button class="menu-item" role="menuitem" on:click={() => exportSelected('4.0')}>
+            <button class="menu-item" role="menuitem" on:click={() => exportFile('4.0', true)}>
               Export as vCard 4.0
             </button>
           </div>
@@ -749,12 +779,21 @@
     />
   {/if}
 
+  {#if editingContact}
+    <div class="editor-backdrop" use:modal={cancelEdit} role="presentation">
+      <div class="editor-dialog" role="dialog" aria-modal="true" aria-label="Edit contact" tabindex="-1">
+        <ContactEditor contact={editingContact} onSave={saveContact} onCancel={cancelEdit} />
+      </div>
+    </div>
+  {/if}
+
   <VirtualList bind:this={virtualList} items={visible} fileId={file.id} let:item>
     <ContactRow
       contact={item}
       fileId={file.id}
       selected={sel.has(item.id)}
       on:movetofile={(event) => openMovePicker(event.detail)}
+      on:edit={(event) => (editingContact = event.detail)}
     />
     <div slot="empty" class="empty">
       {query || groupFilter ? 'No contacts match the current filters.' : 'No contacts.'}
@@ -763,11 +802,32 @@
 </div>
 
 <style>
+  .editor-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 50;
+    display: grid;
+    place-items: center;
+    padding: 12px;
+    background: var(--scrim);
+  }
+
+  .editor-dialog {
+    width: min(100%, 720px);
+    max-height: 100%;
+    overflow: auto;
+    background: var(--panel-raised);
+    border: 1px solid var(--focus);
+    border-radius: var(--radius);
+    overscroll-behavior: contain;
+  }
+
   .panel {
     display: flex;
     flex-direction: column;
     height: 100%;
     min-height: 0;
+    background: var(--panel);
   }
 
   .file-header {
@@ -776,7 +836,7 @@
     justify-content: space-between;
     gap: 8px;
     padding: 8px 14px;
-    background: var(--panel-raised);
+    background: var(--gradient-header);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
@@ -801,40 +861,45 @@
   }
 
   .close:hover {
-    color: var(--warn);
+    color: var(--danger-text);
   }
 
   .warnings {
     padding: 8px 16px;
-    background: var(--warn-soft);
+    background: var(--warning-soft);
     border-bottom: 1px solid var(--border);
   }
 
   .warning {
-    color: var(--warn);
+    color: var(--warning);
     font-size: 12.5px;
   }
 
   .panel-head {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 12px;
     padding: 10px 16px;
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
+    background: var(--gradient-header);
+    position: relative;
+    z-index: 2;
+    container-type: inline-size;
   }
 
   .select-all {
     flex-shrink: 0;
-    accent-color: var(--accent);
     cursor: pointer;
   }
 
   .search {
-    flex: 1;
+    flex: 1 1 150px;
+    min-width: 0;
     max-width: 320px;
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 6px 10px;
@@ -847,8 +912,8 @@
   .group-filter {
     flex-shrink: 0;
     max-width: 170px;
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 6px 8px;
@@ -863,9 +928,7 @@
 
   .export-btn {
     flex-shrink: 0;
-    background: var(--panel-alt);
     border: 1px solid var(--border);
-    color: var(--text);
     border-radius: var(--radius) 0 0 var(--radius);
     padding: 6px 10px;
     font-size: 12.5px;
@@ -873,11 +936,6 @@
 
   .export-btn:hover:not(:disabled) {
     border-color: var(--accent);
-  }
-
-  .export-btn:disabled {
-    color: var(--text-faint);
-    cursor: not-allowed;
   }
 
   .export-caret {
@@ -897,13 +955,14 @@
   }
 
   .export-caret:disabled {
-    color: var(--text-faint);
+    color: var(--disabled-text);
     cursor: not-allowed;
+    background: var(--disabled-surface);
   }
 
   .dirty-label {
     flex-shrink: 0;
-    color: var(--warn);
+    color: var(--warning);
     font-size: 11.5px;
   }
 
@@ -930,8 +989,9 @@
   }
 
   .menu-btn:disabled {
-    color: var(--text-faint);
+    color: var(--disabled-text);
     cursor: not-allowed;
+    background: var(--disabled-surface);
   }
 
   .menu {
@@ -940,9 +1000,8 @@
     right: 0;
     min-width: 200px;
     background: var(--panel-raised);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
     padding: 4px;
     z-index: 20;
   }
@@ -959,30 +1018,30 @@
     font-size: 12.5px;
   }
 
-  .menu-item:hover {
+  .menu-item:hover:not(:disabled) {
     background: var(--panel-alt);
   }
 
   .menu-error {
     margin: 4px 6px;
-    color: var(--warn);
+    color: var(--danger-text);
     font-size: 11.5px;
   }
 
   .uid-message {
     padding: 8px 16px;
-    background: var(--accent-soft);
+    background: var(--success-soft);
     border-bottom: 1px solid var(--border);
-    color: var(--text);
+    color: var(--success);
     font-size: 12.5px;
     flex-shrink: 0;
   }
 
   .panel-error {
     padding: 8px 16px;
-    background: var(--warn-soft);
+    background: var(--danger-soft);
     border-bottom: 1px solid var(--border);
-    color: var(--warn);
+    color: var(--danger-text);
     font-size: 12.5px;
     flex-shrink: 0;
   }
@@ -992,10 +1051,13 @@
     align-items: center;
     gap: 8px;
     padding: 8px 16px;
-    background: var(--accent-soft);
+    background: var(--gradient-selection);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
     flex-wrap: wrap;
+    position: relative;
+    z-index: 1;
+    container-type: inline-size;
   }
 
   .batch-count {
@@ -1006,33 +1068,31 @@
   }
 
   .batch-btn {
-    background: var(--panel-alt);
     border: 1px solid var(--border);
-    color: var(--text);
     border-radius: var(--radius);
     padding: 5px 10px;
     font-size: 12.5px;
+  }
+
+  .batch-btn:where(:not(.primary)) {
+    background: var(--panel-alt);
+    color: var(--text);
   }
 
   .batch-btn:hover:not(:disabled) {
     border-color: var(--accent);
   }
 
-  .batch-btn:disabled {
-    color: var(--text-faint);
-    cursor: not-allowed;
-  }
-
   .batch-btn.danger {
-    color: var(--warn);
+    background: var(--danger-soft);
+    color: var(--danger-text);
   }
 
   .batch-btn.danger:hover {
-    border-color: var(--warn);
+    border-color: var(--danger-text);
   }
 
   .batch-btn.ghost {
-    background: none;
     color: var(--text-muted);
   }
 
@@ -1047,20 +1107,61 @@
   .add-to {
     display: flex;
     gap: 6px;
+    max-width: 100%;
   }
 
   .add-to select {
-    background: var(--panel-alt);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 5px 8px;
     font-size: 12.5px;
     max-width: 160px;
+    min-width: 0;
   }
 
   .empty {
     padding: 24px 16px;
     color: var(--text-faint);
+  }
+
+  .uid-message.busy {
+    background: var(--accent-soft);
+    color: var(--text);
+  }
+
+  .batch-btn:not(.primary):disabled,
+  .menu-item:disabled {
+    background: var(--disabled-surface);
+    color: var(--disabled-text);
+  }
+
+  .batch-btn:not(.primary, .danger):hover:not(:disabled),
+  .export-caret:hover:not(:disabled),
+  .menu-btn:hover:not(:disabled) {
+    background: var(--row-selected-hover);
+  }
+
+  .batch-btn:not(.primary):active:not(:disabled),
+  .export-caret:active:not(:disabled),
+  .menu-btn:active:not(:disabled),
+  .menu-item:active:not(:disabled) {
+    background: var(--input);
+  }
+
+  .batch-bar :focus-visible {
+    outline-color: var(--accent-strong);
+  }
+
+  @container (max-width: 36rem) {
+    .menu-wrap {
+      position: static;
+    }
+
+    .menu {
+      right: 16px;
+      max-width: calc(100% - 32px);
+    }
   }
 </style>

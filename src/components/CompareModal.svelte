@@ -1,6 +1,7 @@
 <script>
   import { activeFileId, createFileFromContacts, files } from '../lib/file-state.js'
-  import { compareForCleanup, MATCH_REASON_LABELS } from '../lib/compare.js'
+  import { MATCH_REASON_LABELS } from '../lib/compare.js'
+  import { runAnalysis } from '../lib/analysis.js'
   import ContactCompare from './ContactCompare.svelte'
   import { modal } from './modal.js'
 
@@ -32,8 +33,8 @@
    * recompute when the file revisions or options actually change. */
   async function runComparison() {
     const key = comparisonKey(targetFile, referenceFiles, includeWeak)
-    const token = ++compareToken
     if (!key) {
+      compareToken += 1
       comparison = null
       compareError = ''
       compareKey = ''
@@ -41,17 +42,19 @@
       return
     }
     if (key === compareKey) return
+    const token = ++compareToken
+    compareKey = key
     comparing = true
     compareError = ''
     comparison = null
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    if (token !== compareToken) return
-    const scan = safeComparison(targetFile, referenceFiles, includeWeak)
-    if (token !== compareToken) return
-    comparison = scan.result
-    compareError = scan.error
-    compareKey = key
-    comparing = false
+    try {
+      const result = await runAnalysis('compareForCleanup', [targetFile, referenceFiles, { includeWeak }])
+      if (token === compareToken) comparison = result
+    } catch {
+      if (token === compareToken) compareError = 'Could not compare these files.'
+    } finally {
+      if (token === compareToken) comparing = false
+    }
   }
 
   $: {
@@ -59,15 +62,6 @@
     referenceFiles
     includeWeak
     runComparison()
-  }
-
-  function safeComparison(target, refs, weak) {
-    if (!target || refs.length === 0) return { result: null, error: '' }
-    try {
-      return { result: compareForCleanup(target, refs, { includeWeak: weak }), error: '' }
-    } catch {
-      return { result: null, error: 'Could not compare these files.' }
-    }
   }
 
   function changeTarget(e) {
@@ -213,7 +207,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -221,10 +215,9 @@
   }
 
   .dialog {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--gradient-header) top / 100% 42px no-repeat var(--panel-raised);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
     padding: 16px 18px;
     width: 560px;
     max-width: calc(100vw - 40px);
@@ -233,6 +226,7 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    overscroll-behavior: contain;
   }
 
   .dialog.wide {
@@ -264,6 +258,7 @@
   .tabs button.active {
     color: var(--text);
     border-bottom-color: var(--accent);
+    background: var(--row-selected);
   }
 
   .title {
@@ -300,8 +295,8 @@
   }
 
   select {
-    background: var(--panel);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 6px 8px;
@@ -329,10 +324,6 @@
     cursor: pointer;
   }
 
-  .ref input {
-    accent-color: var(--accent);
-  }
-
   .summary {
     margin: 0;
     padding: 8px 10px;
@@ -352,7 +343,7 @@
   .error {
     margin: 0;
     font-size: 12.5px;
-    color: var(--warn);
+    color: var(--danger-text);
   }
 
   .weak {
@@ -366,7 +357,6 @@
 
   .weak input {
     margin-top: 2px;
-    accent-color: var(--accent);
     flex-shrink: 0;
   }
 
@@ -443,21 +433,11 @@
 
   .ghost:hover {
     color: var(--text);
+    background: var(--panel-alt);
   }
 
   .primary {
-    background: var(--accent);
-    color: #201405;
-    border-color: var(--accent);
+    border-color: var(--border-control);
     font-weight: 600;
-  }
-
-  .primary:hover:not(:disabled) {
-    background: var(--accent-strong);
-  }
-
-  .primary:disabled {
-    opacity: 0.45;
-    cursor: not-allowed;
   }
 </style>

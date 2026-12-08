@@ -3,7 +3,7 @@ VERSION:3.0
 FN:Exact Duplicate
 N:Duplicate;Exact;;;
 UID:dup-exact-1
-TEL;TYPE=CELL:+1 555 0101
+TEL;TYPE=CELL:+1 202 555 0141
 EMAIL;TYPE=HOME:exact.duplicate@example.com
 X-EXACT:kept
 PRODID:-//Example//Duplicate Fixture//EN
@@ -14,7 +14,7 @@ VERSION:3.0
 FN:Exact Duplicate
 N:Duplicate;Exact;;;
 UID:dup-exact-1
-TEL;TYPE=CELL:+1 555 0101
+TEL;TYPE=CELL:+1 202 555 0141
 EMAIL;TYPE=HOME:exact.duplicate@example.com
 X-EXACT:kept
 PRODID:-//Example//Duplicate Fixture//EN
@@ -25,8 +25,8 @@ VERSION:3.0
 FN:Email One
 N:One;Email;;;
 EMAIL;TYPE=WORK:shared.email@example.com
-TEL;TYPE=HOME:+1 555 0102
-ADR;TYPE=HOME:;;1 One St;Oneville;CA;90001;USA
+TEL;TYPE=HOME:+1 202 555 0142
+ADR;TYPE=HOME:;;1 Fixture Street;Testville;CA;00000;US
 URL:https://example.com/one
 X-FROM:email-one
 CATEGORIES:Friends
@@ -37,8 +37,8 @@ VERSION:3.0
 FN:Email Two
 N:Two;Email;;;
 EMAIL;TYPE=WORK:shared.email@example.com
-TEL;TYPE=CELL:+1 555 0103
-ADR;TYPE=WORK:;;2 Two St;Twoville;NY;10001;USA
+TEL;TYPE=CELL:+1 202 555 0143
+ADR;TYPE=WORK:;;2 Fixture Street;Testville;CA;00000;US
 URL:https://example.com/two
 X-FROM:email-two
 CATEGORIES:Work
@@ -48,13 +48,13 @@ BEGIN:VCARD
 VERSION:3.0
 FN:Phone Pair
 N:Pair;Phone;;;
-TEL;TYPE=CELL:+1 555 0202
+TEL;TYPE=CELL:+1 202 555 0146
 END:VCARD
 BEGIN:VCARD
 VERSION:3.0
 FN:Phone Pair
 N:Pair;Phone;;;
-TEL;TYPE=CELL:+1 555 0202
+TEL;TYPE=CELL:+1 202 555 0146
 END:VCARD
 BEGIN:VCARD
 VERSION:3.0
@@ -87,7 +87,7 @@ N:Conflict;Note;;;
 UID:dup-notes-1
 EMAIL:note.conflict@example.com
 NOTE:First note
-TEL:+1 555 0404
+TEL:+1 202 555 0147
 X-NOTE-FROM:first
 END:VCARD
 BEGIN:VCARD
@@ -97,7 +97,7 @@ N:Conflict;Note;;;
 UID:dup-notes-1
 EMAIL:note.conflict@example.com
 NOTE:Second note
-TEL:+1 555 0405
+TEL:+1 202 555 0148
 X-NOTE-FROM:second
 END:VCARD
 BEGIN:VCARD
@@ -111,13 +111,13 @@ VERSION:3.0
 FN:Chain Bob
 N:Bob;Chain;;;
 EMAIL:chain.shared@example.com
-TEL;TYPE=CELL:+1 555 0303
+TEL;TYPE=CELL:+1 202 555 0149
 END:VCARD
 BEGIN:VCARD
 VERSION:3.0
 FN:Chain Bob
 N:Bob;Chain;;;
-TEL;TYPE=CELL:+1 555 0303
+TEL;TYPE=CELL:+1 202 555 0149
 END:VCARD
 BEGIN:VCARD
 VERSION:3.0

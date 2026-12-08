@@ -3,7 +3,6 @@
   import {
     buildMerge,
     countFilledFields,
-    findDuplicateGroups,
     findMergeConflicts,
     getIdenticalMergePlan,
     NOTE_KEEP_BOTH,
@@ -12,6 +11,7 @@
   import ContactDiff from './ContactDiff.svelte'
   import { modal, rememberModalTrigger } from './modal.js'
   import { onMount } from 'svelte'
+  import { runAnalysis } from '../lib/analysis.js'
 
   export let file
   export let onClose = () => {}
@@ -28,26 +28,19 @@
   let scanning = true
   let scanToken = 0
 
-  function scanDuplicateGroups(contacts, nameOnly) {
-    try {
-      return { groups: findDuplicateGroups(contacts, { matchNameOnly: nameOnly }), error: '' }
-    } catch {
-      return { groups: [], error: 'Could not scan for duplicates. Try again.' }
-    }
-  }
-
   async function runScan() {
     const token = ++scanToken
     scanning = true
     scanError = ''
     allGroups = []
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    if (token !== scanToken) return
-    const result = scanDuplicateGroups(file?.contacts, matchNameOnly)
-    if (token !== scanToken) return
-    allGroups = result.groups
-    scanError = result.error
-    scanning = false
+    try {
+      const groups = await runAnalysis('findDuplicateGroups', [file?.contacts, { matchNameOnly }])
+      if (token === scanToken) allGroups = groups
+    } catch {
+      if (token === scanToken) scanError = 'Could not scan for duplicates. Try again.'
+    } finally {
+      if (token === scanToken) scanning = false
+    }
   }
 
   onMount(runScan)
@@ -307,6 +300,10 @@
       <div class="message error" role="alert">Contacts with repeated internal IDs were skipped.</div>
     {/if}
 
+    {#if allGroups.limited}
+      <div class="message" role="status">Many contacts share a matching field. The scan may miss some matches in this file.</div>
+    {/if}
+
     {#if message}
       <div class="message" role="status">{message}</div>
     {/if}
@@ -314,6 +311,7 @@
     {#if confirmation}
       <div
         class="confirm"
+        class:destructive={confirmation.kind === 'delete'}
         role="alertdialog"
         aria-modal="true"
         aria-label={confirmationTitle}
@@ -327,7 +325,7 @@
         </p>
         <div class="actions">
           <button class="ghost" on:click={cancelConfirmation}>Cancel</button>
-          <button class="primary" on:click={confirmAction}>{confirmationButton}</button>
+          <button class="primary" class:danger-action={confirmation.kind === 'delete'} on:click={confirmAction}>{confirmationButton}</button>
         </div>
       </div>
     {:else if scanning}
@@ -443,7 +441,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -451,10 +449,9 @@
   }
 
   .dialog {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--gradient-header) top / 100% 42px no-repeat var(--panel-raised);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
     padding: 16px 18px;
     width: 920px;
     max-width: calc(100vw - 40px);
@@ -463,6 +460,7 @@
     display: flex;
     flex-direction: column;
     gap: 12px;
+    overscroll-behavior: contain;
   }
 
   .title {
@@ -493,7 +491,6 @@
 
   .name-only input {
     margin-top: 2px;
-    accent-color: var(--accent);
     flex-shrink: 0;
   }
 
@@ -508,7 +505,7 @@
 
   .message.error,
   .error {
-    color: var(--warn);
+    color: var(--danger-text);
   }
 
   .error {
@@ -558,10 +555,10 @@
 
   .chain-warning {
     padding: 6px 8px;
-    background: var(--warn-soft);
+    background: var(--warning-soft);
     border: 1px solid var(--border);
     border-radius: var(--radius);
-    color: var(--warn);
+    color: var(--warning);
     font-size: 12px;
   }
 
@@ -581,7 +578,6 @@
   }
 
   .keep-option input {
-    accent-color: var(--accent);
     flex-shrink: 0;
   }
 
@@ -627,12 +623,12 @@
 
   .conflict-label {
     font-size: 11px;
-    color: var(--text-faint);
+    color: var(--warning);
   }
 
   select {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 5px 8px;
@@ -652,9 +648,9 @@
     flex-direction: column;
     gap: 8px;
     padding: 10px;
-    border: 1px solid var(--warn);
+    border: 1px solid var(--warning);
     border-radius: var(--radius);
-    background: var(--warn-soft);
+    background: var(--gradient-warning-header) top / 100% 42px no-repeat var(--warning-soft);
   }
 
   .confirm-title {
@@ -673,7 +669,7 @@
   }
 
   .confirm-warning {
-    color: var(--warn);
+    color: var(--warning);
   }
 
   .hint {
@@ -703,25 +699,25 @@
 
   .ghost:hover {
     color: var(--text);
+    background: var(--panel-alt);
   }
 
   .primary {
-    background: var(--accent);
-    color: #201405;
-    border-color: var(--accent);
+    border-color: var(--border-control);
     font-weight: 600;
-  }
-
-  .primary:hover:not(:disabled) {
-    background: var(--accent-strong);
   }
 
   .danger {
     background: none;
-    color: var(--warn);
+    color: var(--danger-text);
   }
 
   .danger:hover {
-    border-color: var(--warn);
+    border-color: var(--danger-text);
+  }
+
+  .confirm.destructive {
+    background: var(--gradient-danger-header) top / 100% 42px no-repeat var(--danger-soft);
+    border-color: var(--danger-text);
   }
 </style>

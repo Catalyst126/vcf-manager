@@ -1,9 +1,8 @@
 #!/usr/bin/env node
 // Regression check for everything in src/lib that doesn't need a real
 // browser: the parser, the writer, and the file-state store's data
-// operations (copy/move/batch/selection/ask-flow). It does NOT touch any
-// .svelte component — those are UI wiring, verified by reading the code and
-// by `npm run build` catching compile errors, not by this script.
+// operations (copy/move/batch/selection/ask-flow). It also checks the built
+// HTML and Vite configuration for the production security policy.
 //
 // Run after changing anything in src/lib/: `npm run verify`.
 // Stubs FileReader/localStorage so file-state.js and settings.js — both
@@ -270,7 +269,7 @@ END:VCARD
 
   const src21 = 'BEGIN:VCARD\nVERSION:2.1\nN:Smith;Bob;;;\nFN:Bob Smith\nTEL:555-9999\nEND:VCARD\n'
   const p21 = parseVCardFile(src21)
-  check('2.1 source triggers the lossy-parse warning', p21.warnings.some((w) => w.includes('2.1')))
+  check('a decoded 2.1 source has no import warnings', p21.warnings.length, 0)
   const out21 = serializeVCardFile(p21.contacts)
   check('2.1 source still exports as 3.0', out21.includes('VERSION:3.0') && !out21.includes('VERSION:2.1'))
   check('bare TEL (no TYPE) from 2.1 source is not silently dropped', out21.includes('TEL:555-9999'))
@@ -611,8 +610,8 @@ console.log('\n== compare: contact-level field diffs ==')
       { type: 'HOME', value: '+1 555 333 4444' },
     ],
     email: [
-      { type: 'WORK', value: 'jane@acme.com' },
-      { type: 'HOME', value: 'jane@home.com' },
+      { type: 'WORK', value: 'jane@example.com' },
+      { type: 'HOME', value: 'jane@example.net' },
     ],
   })
   const reorderedB = make({
@@ -621,8 +620,8 @@ console.log('\n== compare: contact-level field diffs ==')
       { type: 'CELL', value: '+1 555 111 2222' },
     ],
     email: [
-      { type: 'HOME', value: 'jane@home.com' },
-      { type: 'WORK', value: 'jane@acme.com' },
+      { type: 'HOME', value: 'jane@example.net' },
+      { type: 'WORK', value: 'jane@example.com' },
     ],
   })
   const reordered = diffContacts(reorderedA, reorderedB)
@@ -630,7 +629,7 @@ console.log('\n== compare: contact-level field diffs ==')
   check('reordered email values are not a difference', row(reordered, 'Email').same)
   check('reordered values keep their original display order', row(reordered, 'Phone').a.startsWith('CELL'))
 
-  const addedEmail = diffContacts(jane, make({ email: [{ type: 'WORK', value: 'jane@acme.com' }] }))
+  const addedEmail = diffContacts(jane, make({ email: [{ type: 'WORK', value: 'jane@example.com' }] }))
   check('an added email is highlighted', row(addedEmail, 'Email').same === false)
 
   const oneSided = diffContacts(jane, null)
@@ -955,8 +954,8 @@ console.log('\n== duplicates: identity and default primary ==')
         { id: 't2', type: 'HOME', value: '+1 555 333 4444' },
       ],
       email: [
-        { id: 'e1', type: 'WORK', value: 'jane@acme.com' },
-        { id: 'e2', type: 'HOME', value: 'jane@home.com' },
+        { id: 'e1', type: 'WORK', value: 'jane@example.com' },
+        { id: 'e2', type: 'HOME', value: 'jane@example.net' },
       ],
       url: [
         { id: 'u1', type: 'WORK', value: 'https://acme.example/jane' },
@@ -1733,46 +1732,41 @@ console.log('\n== duplicates: property checks (random contacts, shuffled order) 
 
 console.log('\n== build hardening: CSP and security headers ==')
 {
-  const viteConfig = readFileSync(new URL('../vite.config.js', import.meta.url), 'utf8')
-  const sourceIndex = readFileSync(new URL('../index.html', import.meta.url), 'utf8')
+  const { build, resolveConfig } = await import('vite')
+  const { output } = await build({ logLevel: 'silent', build: { write: false } })
+  const builtIndex = output.find((item) => item.fileName === 'index.html').source
+  const meta = /<meta http-equiv="Content-Security-Policy" content="([^"]+)"/.exec(builtIndex)
+  const policy = meta?.[1]
+  const { server, preview } = await resolveConfig({}, 'serve')
+  check('the built index.html carries the fallback CSP meta tag', Boolean(meta))
   check(
-    'the source index.html carries the fallback CSP meta tag',
-    sourceIndex.includes('http-equiv="Content-Security-Policy"')
+    'the fallback CSP blocks connections and inline stylesheets but allows local workers and photo previews',
+    policy?.split('; ').sort().join('; '),
+    "base-uri 'none'; connect-src 'none'; default-src 'none'; form-action 'none'; img-src 'self' blob:; object-src 'none'; script-src 'self'; style-src 'self'; style-src-attr 'unsafe-inline'; worker-src 'self'"
   )
   check(
-    'the fallback CSP keeps inline styles and allows dev HMR',
-    sourceIndex.includes("default-src 'none'") &&
-      sourceIndex.includes("script-src 'self'") &&
-      sourceIndex.includes("style-src 'self' 'unsafe-inline'") &&
-      sourceIndex.includes("img-src 'self' blob: data:") &&
-      sourceIndex.includes("font-src 'self'") &&
-      sourceIndex.includes("connect-src 'self'") &&
-      sourceIndex.includes("object-src 'none'") &&
-      sourceIndex.includes("base-uri 'none'") &&
-      sourceIndex.includes("form-action 'none'")
+    'the CSP meta tag precedes the built scripts and stylesheets',
+    Boolean(meta && meta.index < builtIndex.indexOf('<script') && meta.index < builtIndex.indexOf('rel="stylesheet"'))
   )
   check(
-    'the CSP meta tag precedes the module script',
-    sourceIndex.indexOf('Content-Security-Policy') < sourceIndex.indexOf('type="module"')
-  )
-  check(
-    'the preview server sends the production CSP with frame-ancestors',
-    viteConfig.includes('configurePreviewServer') &&
-      viteConfig.includes("connect-src 'none'") &&
-      viteConfig.includes("frame-ancestors 'none'")
+    'the preview CSP matches the fallback and adds frame-ancestors',
+    preview.headers['Content-Security-Policy'],
+    `${policy}; frame-ancestors 'none'`
   )
   check(
     'the preview server sends nosniff and no-referrer',
-    viteConfig.includes("'X-Content-Type-Options'") &&
-      viteConfig.includes("'nosniff'") &&
-      viteConfig.includes("'Referrer-Policy'") &&
-      viteConfig.includes("'no-referrer'")
+    preview.headers['X-Content-Type-Options'] === 'nosniff' &&
+      preview.headers['Referrer-Policy'] === 'no-referrer'
   )
   check(
     'the dev server is loopback-only on port 5173 with a strict port',
-    viteConfig.includes("host: '127.0.0.1'") &&
-      viteConfig.includes('port: 5173') &&
-      viteConfig.includes('strictPort: true')
+    server.host === '127.0.0.1' && server.port === 5173 && server.strictPort
+  )
+  const devPolicy = server.headers['Content-Security-Policy'].split('; ')
+  check(
+    'the dev CSP allows injected styles and the local hot-update connection',
+    devPolicy.includes("style-src 'self' 'unsafe-inline'") &&
+      devPolicy.includes("connect-src 'self' ws://127.0.0.1:5173")
   )
 }
 
@@ -2746,6 +2740,7 @@ console.log('\n== history: undo and redo for every mutating operation ==')
 
   const nonMutatingExports = [
     'isDirty',
+    'isExportUnverified',
     'shouldWarnBeforeUnload',
     'setActiveFile',
     'markExported',
@@ -3093,15 +3088,14 @@ console.log('\n== media: birthday write / remove ==')
   check('removeBirthday tolerates null input', removeBirthday(null), null)
 }
 
+const mediaFixture = parseVCardFile(readFileSync(new NodeURL('../examples/media.vcf', import.meta.url), 'utf8')).contacts
+const fixtureJpeg = Buffer.from(mediaFixture.find((c) => c.fn === 'Grace JPEG').unknownLines.find((line) => line.startsWith('PHOTO:') || line.startsWith('PHOTO;')).split(':')[1], 'base64')
+const fixturePng = Buffer.from(mediaFixture.find((c) => c.fn === 'Heidi PNG').unknownLines.find((line) => line.startsWith('PHOTO:')).split(',')[1], 'base64')
+
 console.log('\n== media: photo forms and safety ==')
 {
-  const jpeg = new Uint8Array(200)
-  jpeg[0] = 0xff
-  jpeg[1] = 0xd8
-  jpeg[2] = 0xff
-  jpeg[3] = 0xe0
-  jpeg[199] = 0xd9
-  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0])
+  const jpeg = fixtureJpeg
+  const png = fixturePng
   const gif = new TextEncoder().encode('GIF89a......')
   const webp = Uint8Array.from([0x52, 0x49, 0x46, 0x46, 10, 0, 0, 0, 0x57, 0x45, 0x42, 0x50])
   const svg = new TextEncoder().encode('<svg xmlns="http://www.w3.org/2000/svg"><rect/></svg>')
@@ -3167,13 +3161,8 @@ console.log('\n== media: photo forms and safety ==')
 
 console.log('\n== media: photo write / remove / round trip ==')
 {
-  const jpeg = new Uint8Array(200)
-  jpeg[0] = 0xff
-  jpeg[1] = 0xd8
-  jpeg[2] = 0xff
-  jpeg[3] = 0xe0
-  jpeg[199] = 0xd9
-  const png = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+  const jpeg = fixtureJpeg
+  const png = fixturePng
   const original = plainContact({
     unknownLines: ['UID:keep-me', 'PHOTO;ENCODING=b;TYPE=JPEG:old', 'item1.PHOTO:old2', 'NOTE:keep this'],
   })
@@ -3219,7 +3208,7 @@ console.log('\n== media: photo write / remove / round trip ==')
 
 console.log('\n== media: count and store removal ==')
 {
-  const photoLine = 'PHOTO;ENCODING=b;TYPE=JPEG:/9j/4AAQ'
+  const photoLine = `PHOTO;ENCODING=b;TYPE=JPEG:${fixtureJpeg.toString('base64')}`
   const contacts = [
     plainContact({ id: 'm1', unknownLines: [`BDAY:1990-01-01`, photoLine] }),
     plainContact({ id: 'm2', unknownLines: ['BDAY:1991-02-02'] }),
@@ -3244,7 +3233,8 @@ console.log('\n== media: count and store removal ==')
   const fixtureBirthdays = fixture.contacts.map((c) => getBirthday(c).kind)
   const fixturePhotos = fixture.contacts.map((c) => getPhotoInfo(c).kind)
   check('the media fixture has twelve contacts', fixture.contacts.length, 12)
-  check('the media fixture has no parse warnings', fixture.warnings.length, 0)
+  check('the media fixture identifies its malformed photo', fixture.warnings.length === 1 &&
+    /Contact .*PHOTO.*Base64/.test(fixture.warnings[0]))
   check('the media fixture covers two full birthdays', fixtureBirthdays.filter((k) => k === 'date').length, 2)
   check('the media fixture covers three no-year birthdays', fixtureBirthdays.filter((k) => k === 'noyear').length, 3)
   check('the media fixture covers an unusual birthday', fixtureBirthdays.filter((k) => k === 'unusual').length, 1)
@@ -3400,7 +3390,7 @@ console.log('\n== vendor fields: recognition and scanning ==')
   check('an empty selection summarizes zero lines', emptySummary.lines, 0)
   check('an empty selection summarizes zero contacts', emptySummary.contacts, 0)
 
-  check('the fixture keeps item1.TEL as a normal phone', alice.tel.some((t) => t.value === '+1 555 0101'), true)
+  check('the fixture keeps item1.TEL as a normal phone', alice.tel.some((t) => t.value === '+1 202 555 0141'), true)
   check('the fixture keeps item1.EMAIL as a normal email', bob.email[0]?.value === 'bob@example.com', true)
   check('the fixture keeps URL as a normal URL field', alice.url[0]?.value === 'https://example.com/alice', true)
 }
@@ -3604,7 +3594,7 @@ console.log('\n== vendor fields: removal and prefixes ==')
   const reparsed = parseVCardFile(cleanedText).contacts
   check('the export drops a removed field', cleanedText.includes('X-ABUID'), false)
   check('the export keeps an unticked field', cleanedText.includes('X-PHONETIC-FIRST-NAME'), true)
-  check('the export keeps the standard phone line', cleanedText.includes('TEL;TYPE=CELL:+1 555 0100'), true)
+  check('the export keeps the standard phone line', cleanedText.includes('TEL;TYPE=CELL:+1 202 555 0140'), true)
   check('the export keeps the standard email line', cleanedText.includes('EMAIL;TYPE=HOME:alice@example.com'), true)
   check('the round trip keeps the remaining Apple field', reparsed[0].custom.some((x) => x.key === 'X-ABDATE'), true)
   check(
@@ -4184,7 +4174,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
   const removeReparsed = parseVCardFile(removeText).contacts
   check(
     'remove mode never removes the empty label',
-    removeReparsed[0].tel.find((item) => item.value === '+1 555 0102')?.label,
+    removeReparsed[0].tel.find((item) => item.value === '+1 202 555 0142')?.label,
     ',"'
   )
   check(
@@ -4218,7 +4208,7 @@ console.log('\n== vendor conversion: rules, labels, dates and modes ==')
   )
   check(
     'the __proto__ group exports a standard TYPE',
-    keepText.includes('TYPE=CELL:+1 555 0199'),
+    keepText.includes('TYPE=CELL:+1 202 555 0145'),
     true
   )
   check('the __proto__ group does not pollute Object.prototype', Object.prototype.polluted === undefined, true)
@@ -4712,7 +4702,7 @@ console.log('\n== phone normalization: normalizePhone ==')
   )
 
   const skipCases = [
-    ['1-800-FLOWERS', 'contains letters'],
+    ['1-202-555-01AB', 'contains letters'],
     ['0123 456 789 x123', 'extension'],
     ['0123 456 789 ext. 45', 'extension'],
     ['0123 456 789;ext=99', 'extension'],
@@ -4738,8 +4728,8 @@ console.log('\n== phone normalization: normalizePhone ==')
   const telConverted = np('tel:0123 456 789', { defaultIso: 'MY', toInternational: true })
   check('a tel: prefix is kept', telConverted.result, 'tel:+60123456789')
   check('a tel: prefix is processed after the prefix', telConverted.status, 'changed')
-  const telSkipped = np('tel:1-800-FLOWERS', { cleanSeparators: true })
-  check('a skipped tel: value is left exactly as it was', telSkipped.result, 'tel:1-800-FLOWERS')
+  const telSkipped = np('tel:1-202-555-01AB', { cleanSeparators: true })
+  check('a skipped tel: value is left exactly as it was', telSkipped.result, 'tel:1-202-555-01AB')
   check('a tel: extension is skipped', telSkipped.reason, 'contains letters')
 
   const options = { defaultIso: 'MY', cleanSeparators: true, toInternational: true }
@@ -4955,16 +4945,16 @@ console.log('\n== phone normalization: fixture ==')
   const sourcePhoneCount = parsed.contacts.reduce((n, contact) => n + contact.tel.length, 0)
 
   check('phones.vcf parses every card', parsed.contacts.length, 16)
-  check('phones.vcf has a national Malaysian number', values.includes('0123 456 789'), true)
-  check('phones.vcf has a formatted US number', values.includes('(555) 123-4567'), true)
+  check('phones.vcf has a national Malaysian number', values.includes('0110 000 001'), true)
+  check('phones.vcf has a formatted US number', values.includes('(202) 555-0110'), true)
   check('phones.vcf has a 00-prefixed number', values.includes('0044 7700 900123'), true)
   check('phones.vcf has an international number', values.includes('+44 20 7946 0958'), true)
-  check('phones.vcf has a tel: value', values.includes('tel:+60 12-345 6789'), true)
-  check('phones.vcf has an extension', values.includes('555-123-4567 x123'), true)
-  check('phones.vcf has an ext value', values.includes('555-123-4567 ext. 45'), true)
-  check('phones.vcf has a letter number', values.includes('1-800-FLOWERS'), true)
-  check('phones.vcf has a short code', values.includes('12345'), true)
-  check('phones.vcf has a USSD code', values.includes('*123#'), true)
+  check('phones.vcf has a tel: value', values.includes('tel:+60 11-000 0002'), true)
+  check('phones.vcf has an extension', values.includes('202-555-0110 x123'), true)
+  check('phones.vcf has an ext value', values.includes('202-555-0110 ext. 45'), true)
+  check('phones.vcf has a letter number', values.includes('1-202-555-01AB'), true)
+  check('phones.vcf has a short code', values.includes('00000'), true)
+  check('phones.vcf has a USSD code', values.includes('*00000#'), true)
   check('phones.vcf has a grouped labeled phone', parsed.contacts.some((c) => c.tel.some((t) => t.label === 'Mobile')), true)
 
   const plan = buildPhonePlan(parsed.contacts, { cleanSeparators: true })
@@ -4983,7 +4973,7 @@ console.log('\n== phone normalization: fixture ==')
   )
   check(
     'the fixture round trip keeps the extension value',
-    reparsedValues.includes('555-123-4567 x123'),
+    reparsedValues.includes('202-555-0110 x123'),
     true
   )
 
@@ -5156,19 +5146,20 @@ console.log('\n== vCard 4.0 export and import/export checks ==')
   check('the check summary sorts versions', fakeSummary.versions.map((entry) => entry.version).join(','), '3.0,4.0')
   check('summarizeCheck tolerates a missing check', summarizeCheck(null).totalIssues, 0)
 
-  // ---- default 3.0 output stays byte-identical ----
+  // Preserve the default output bytes. The Apple and duplicate fixtures now
+  // include the restored custom TYPE, legacy anniversary and required names.
   const baselineHashes = {
-    'apple-export.vcf': '93867c47aec1d4fe15f6383cf985197acc4f671bb9f80abeaf8326dd9026bd68',
-    'compare-alpha.vcf': '3b577cb8ce9342ab06c9f58cc8523db96fd3c242a66ca3ce815b51995127743c',
-    'compare-beta.vcf': '567bf21e2b53f649bb3a6947b8b662423538bf8385f3247db640d9b4b3fb6acc',
+    'apple-export.vcf': '3a8160f70453e2298ce5b116e3d5a7444997bc78f89a0ef24854f733d5060203',
+    'compare-alpha.vcf': '6048d676f0adf06419168093c3d3d5e5e8f81202d3be9849c2e60c463702c28e',
+    'compare-beta.vcf': 'c6935723bc8ba389a4d196cfc52f589be9da87ac938b307868ef45b9cb617e04',
     'compare-gamma.vcf': 'ba7d1152ffe4ecbc68bfd32870103d0916946475285014ec76ea1b8a5338402c',
-    'duplicates.vcf': '9e7de544a4970e7604c8fa9a83746f1d635d8018d96e018d86b47246eb0ced1e',
-    'groups.vcf': '372268079035c316fa196fd616e0ed9e72be6c29436f2dfdc7838248b4972e0b',
+    'duplicates.vcf': '94c44d83e696bbc9213d18a2a7e1ebddf216ef07bed9cb4eb97d81d2b2f730be',
+    'groups.vcf': '15ee4cb2b6269c53a14efaec35ffaf0df9d614733a3f2035575d3c4a1fc771d4',
     'media.vcf': 'f9eb0d1111d377034ea0badb95a674aebd360ac70610e3412cb3deebae596e42',
-    'no-uid.vcf': 'b4586ef489a034eed5dfaf1d80683da0b4aa13341e8381ad39b7808f26af1074',
-    'phones.vcf': '1aa7d03d8820bdd52d4b365a4728c2fbe20b9cecd995f619463f2b0be3577c69',
-    'sample.vcf': '33e09f1be7356e41384009fc36aaa7f1d121db83c5ca6f752e046736fdf0b831',
-    'vendors.vcf': '010ba7d077dcd4c3d16600671d0eb67f409899fb604ad82982b3d3ea273d3e8a',
+    'no-uid.vcf': '6729dd478cf42618ede58f3cdad6a7bfb2b37fbf0a5a2660ad2db50c3cf15b60',
+    'phones.vcf': '3bd8e7d918b4730cfdc76452909123beb6261f7b1213778872b07916e76c1ee6',
+    'sample.vcf': '3d13a0b70578d4e3bc190111b42875586f46106926423472cee6f6198003eb03',
+    'vendors.vcf': '08ba0ac508a457d08496eb7ee589fbc1d466790d9a531ca8858ebd87bbede6e4',
   }
   for (const [name, hash] of Object.entries(baselineHashes)) {
     const text = readFileSync(new NodeURL(`../examples/${name}`, import.meta.url), 'utf8')
@@ -5201,7 +5192,7 @@ console.log('\n== vCard 4.0 export and import/export checks ==')
   check('3.0 output from a 4.0 source writes ENCODING=b', /^PHOTO;ENCODING=b;TYPE=JPEG:/m.test(out3From4), true)
   check('3.0 output keeps KIND:group unchanged', /^KIND:group$/m.test(out3From4), true)
   check('3.0 output keeps MEMBER unchanged', /^MEMBER:/m.test(out3From4), true)
-  check('3.0 output keeps ANNIVERSARY unchanged', /^ANNIVERSARY:2010-05-20$/m.test(out3From4), true)
+  check('3.0 output preserves the date in an extension', /^X-VCARD-MANAGER-ANNIVERSARY:2010-05-20$/m.test(out3From4), true)
   check('3.0 output keeps GENDER unchanged', /^GENDER:M$/m.test(out3From4), true)
   check('4.0 output keeps ANNIVERSARY unchanged', /^ANNIVERSARY:2010-05-20$/m.test(out4), true)
 
@@ -5462,12 +5453,12 @@ console.log('\n== vCard correctness: known failures from AUDIT.md COR-1, COR-2, 
       'FN:QP Fields',
       'N:Fields;QP;;;',
       'TEL;ENCODING=QUOTED-PRINTABLE:555=2D1234',
-      'EMAIL;ENCODING=QUOTED-PRINTABLE:a=40b.com',
+      'EMAIL;ENCODING=QUOTED-PRINTABLE:a=40example.org',
       'X-NOTE;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:Jos=C3=A9',
     ])
   )
   check('COR-17: a QP-encoded TEL is decoded', qpFields.tel[0]?.value, '555-1234')
-  check('COR-17: a QP-encoded EMAIL is decoded', qpFields.email[0]?.value, 'a@b.com')
+  check('COR-17: a QP-encoded EMAIL is decoded', qpFields.email[0]?.value, 'a@example.org')
   check('COR-17: a QP-encoded X- field is decoded', qpFields.custom[0]?.value, 'José')
 
   // COR-18: text produced by QP decoding must be escaped before it is written.
@@ -5557,10 +5548,10 @@ console.log('\n== vCard correctness: SEC-3, COR-3, COR-7, COR-8, COR-10, COR-12.
     false
   )
 
-  // COR-10: a synthesized FN is display-only and must not be exported.
+  // COR-10: reuse the derived name when the target format requires FN.
   const noFn = parseOne(specCard(['N:Smith;Jane;;;', 'TEL:555-0100'], '2.1'))
   check('COR-10: a synthesized FN is still shown', noFn.fn, 'Jane Smith')
-  check('COR-10: a synthesized FN is not written on export', serializeVCardFile([noFn], '3.0').includes('\r\nFN:'), false)
+  check('COR-10: the 3.0 export includes the required derived FN', serializeVCardFile([noFn], '3.0').includes('\r\nFN:Jane Smith\r\n'))
 
   // COR-12: a truncated QP value must not erase the other fields.
   const truncated = parseOne(
@@ -5869,13 +5860,11 @@ console.log('\n== phone, vendor and media correctness: known failures from AUDIT
     true
   )
 
-  const overDisplayCap = new Uint8Array(MAX_DISPLAY_PHOTO_BYTES + 1)
-  overDisplayCap[0] = 0xff
-  overDisplayCap[1] = 0xd8
-  overDisplayCap[2] = 0xff
+  const nearDisplayCap = new Uint8Array(MAX_DISPLAY_PHOTO_BYTES - 1)
+  nearDisplayCap.set(fixtureJpeg)
   check(
     'COR-35: a photo accepted for upload can be displayed',
-    getPhotoInfo(setPhoto(emptyContact, overDisplayCap)).kind,
+    getPhotoInfo(setPhoto(emptyContact, nearDisplayCap)).kind,
     'embedded'
   )
 
@@ -6033,6 +6022,202 @@ console.log('\n== resource limits: known failures from AUDIT.md SEC-4 and SEC-5 
   check('QUAL-9: closing the top dialog leaves the dialog behind on top', stack.isTop(outer), true)
   stack.remove(outer)
   check('QUAL-9: the modal stack is empty after the last close', stack.size(), 0)
+}
+
+console.log('\n== personal-use regressions ==')
+{
+  const legacy = parseVCardFile('BEGIN:VCARD\nVERSION:2.1\nN:Doe;Jane;;;\nEND:VCARD\n').contacts[0]
+  check('a converted legacy card has the required FN', serializeVCardFile([legacy]).includes('\r\nFN:Jane Doe\r\n'))
+  const renamed = { ...legacy, fn: 'Jane Renamed' }
+  check('an edited fallback name survives export', parseVCardFile(serializeVCardFile([renamed])).contacts[0].fn, 'Jane Renamed')
+  const incomplete = 'BEGIN:VCARD\r\nVERSION:3.0\r\nN:Doe;Jane;;;\r\nEND:VCARD\r\n'
+  check('a missing required FN fails the export check', checkExportedContacts([legacy], incomplete).ok, false)
+
+  const photo = `PHOTO;ENCODING=b;TYPE=JPEG:${'A'.repeat(14 * 1024 * 1024)}`
+  const withPhoto = parseVCardFile(vcard('Large photo', `${photo}\n`)).contacts
+  const photoCheck = checkExportedContacts(withPhoto, serializeVCardFile(withPhoto))
+  check('an oversized imported photo omitted on export is reported', photoCheck.differences.some((item) => item.label.includes('PHOTO')))
+
+  const org = parseVCardFile(vcard('Org', 'ORG;X-PLACE="a:b";ENCODING=QUOTED-PRINTABLE;CHARSET=UTF-8:Acme;Fin=C3=A4nce\n')).contacts
+  const org4 = serializeVCardFile(org, '4.0')
+  check('4.0 output has no charset or quoted-printable on preserved ORG', /CHARSET|QUOTED-PRINTABLE/.test(org4), false)
+  check('multipart organization values survive 4.0 export', parseVCardFile(org4).contacts[0].org, 'Acme; Finänce')
+
+  const ann = parseVCardFile(vcard('Date', 'ANNIVERSARY:20100601\n').replace('VERSION:3.0', 'VERSION:4.0')).contacts
+  const ann3 = serializeVCardFile(ann, '3.0')
+  check('3.0 output does not contain the standard 4.0 anniversary property', /^ANNIVERSARY:/m.test(ann3), false)
+  check('the anniversary can be restored to standard 4.0 from a 3.0 export', serializeVCardFile(parseVCardFile(ann3).contacts, '4.0').includes('\r\nANNIVERSARY:20100601\r\n'))
+
+  const tel = parseVCardFile(vcard('Phone URI', 'TEL;VALUE=uri;PREF=7:tel:+15550199;ext=42\n').replace('VERSION:3.0', 'VERSION:4.0')).contacts
+  check('4.0 export preserves TEL URI separators and preference rank', /TEL;PREF=7;VALUE=uri:tel:\+15550199;ext=42/.test(serializeVCardFile(tel, '4.0')))
+  check('a numeric preference survives a 3.0 intermediate export', /TEL;PREF=7;VALUE=uri:/.test(serializeVCardFile(parseVCardFile(serializeVCardFile(tel)).contacts, '4.0')))
+
+  const repeated = parseVCardFile(vcard('Two titles', 'TITLE:Doctor\nTITLE:Professor\n')).contacts
+  const repeatedOutput = serializeVCardFile(repeated)
+  check('repeated modeled properties keep both values in order', repeatedOutput.match(/^TITLE:[^\r\n]+/gm)?.join('|'), 'TITLE:Doctor|TITLE:Professor')
+  const mixed = parseVCardFile(vcard('Mixed group', 'item1.TEL:+15550199\nitem1.X-ABLabel:Cell\nitem3.X-ABDATE:2020-01-01\nitem3.ANNIVERSARY:2020-01-01\n')).contacts
+  const mixed4 = serializeVCardFile(mixed, '4.0')
+  check('a custom field and an unmodeled property keep their shared group', /^([^.\r\n]+)\.X-ABDATE:2020-01-01\r?\n\1\.ANNIVERSARY:2020-01-01$/m.test(mixed4))
+  const withType = parseVCardFile(vcard('Custom type', 'X-ASK;TYPE=work;X-P=1:Some value\n')).contacts
+  check('custom fields preserve TYPE and extension parameters', serializeVCardFile(withType).includes('X-ASK;TYPE=WORK;X-P=1:Some value'))
+  const withQuotedUid = parseVCardFile(vcard('Quoted UID', 'UID;X-SOURCE="system:one":contact-1\n')).contacts[0]
+  check('identity uses the UID value after a quoted colon parameter', getUid(withQuotedUid), 'contact-1')
+  const incompleteJpeg = Uint8Array.from([0xff, 0xd8, 0xff, 0xe0])
+  const noDimensions = parseVCardFile(vcard('Photo without a size', 'PHOTO;ENCODING=b;TYPE=JPEG:/9j/4A==\n')).contacts[0]
+  check('photo preview requires readable dimensions', getPhotoInfo(noDimensions).kind, 'invalid')
+  check('setPhoto rejects a JPEG without readable dimensions', setPhoto(noDimensions, incompleteJpeg) === noDimensions)
+
+  const [multipart] = await loadFiles([new FakeFile('multipart.vcf', vcard('Contact', 'ORG:Acme;Finance\n'))])
+  batchSetField(multipart.id, [multipart.contacts[0].id], 'org', 'New Organization')
+  const revised = get(files).find((item) => item.id === multipart.id)
+  check('editing a multipart organization replaces the old export value', parseVCardFile(serializeVCardFile(revised.contacts)).contacts[0].org, 'New Organization')
+  closeFile(multipart.id)
+
+  const from = (uid) => parseVCardFile(vcard('Alex Example', `EMAIL:team@example.com\n${uid ? `UID:${uid}\n` : ''}`)).contacts[0]
+  const target = { id: 'target', contacts: [from('alex')] }
+  const reference = { id: 'reference', contacts: [...Array.from({ length: 50 }, (_, index) => from(`other-${index}`)), from('')] }
+  check('cleanup finds a valid match beyond 50 incompatible candidates', compareForCleanup(target, [reference]).strongRemoveCount, 1)
+  check('contact comparison finds a valid match beyond 50 incompatible candidates', compareTwoFiles(target, reference).pairs.length, 1)
+  check('the duplicate scan reports a capped candidate bucket', findDuplicateGroups(reference.contacts).limited === true)
+  const weakFirst = parseVCardFile(vcard('Someone Else', 'EMAIL:team@example.com\n')).contacts[0]
+  const strongSecond = from('alex')
+  const compareStrong = compareTwoFiles({ contacts: [weakFirst, strongSecond] }, { contacts: [from('alex')] })
+  check('an earlier weak candidate cannot take a later exact UID match', compareStrong.pairs[0]?.a.id, strongSecond.id)
+
+  const originalRead = FileReader.prototype.readAsArrayBuffer
+  const oversized = new FakeFile('too-large.vcf', '')
+  oversized.size = 100 * 1024 * 1024
+  let readOversized = false
+  FileReader.prototype.readAsArrayBuffer = function (file) {
+    if (file === oversized) readOversized = true
+    originalRead.call(this, file)
+  }
+  try {
+    await loadFiles([oversized]).catch(() => {})
+    check('oversized input is rejected before FileReader is called', readOversized, false)
+  } finally {
+    FileReader.prototype.readAsArrayBuffer = originalRead
+  }
+
+  const [file] = await loadFiles([new FakeFile('unverified.vcf', vcard('Current'))])
+  const { markExported } = await import('../src/lib/file-state.js')
+  markExported(file.id)
+  requestCloseFile(file.id)
+  check('closing an unverified export asks for confirmation', get(pendingClose)?.fileId, file.id)
+  cancelClose()
+  closeFile(file.id)
+}
+
+console.log('\n== pre-release preservation regressions ==')
+{
+  const encoded = vcard('Quoted encoding', 'NOTE;LANGUAGE="en:US";ENCODING="QUOTED-PRINTABLE":hello=\nworld\n')
+  const contact = parseVCardFile(encoded).contacts[0]
+  check('quoted-printable soft breaks honor quoted parameters', contact.note, 'helloworld')
+  check('the continuation does not become a stray property', contact.unknownLines.length, 0)
+
+  const uri = 'https://example.com/list;a=1,2'
+  const urls = parseVCardFile(vcard('URL punctuation', `URL:${uri}\n`)).contacts
+  for (const version of ['3.0', '4.0']) {
+    check(`vCard ${version} URLs keep URI punctuation on the wire`, serializeVCardFile(urls, version).includes(`\r\nURL:${uri}\r\n`))
+  }
+
+  const photo = 'PHOTO:urn:example:portrait'
+  const photos = parseVCardFile(vcard('Photo URI', `${photo}\n`).replace('VERSION:3.0', 'VERSION:4.0')).contacts
+  check('a non-HTTP photo URI stays a URI on vCard 4.0 export', serializeVCardFile(photos, '4.0').includes(`\r\n${photo}\r\n`))
+
+  const [first, second] = parseVCardFile(
+    vcard('Extra detail', 'UID:example\nN:One;Two;;;;First\nADR:1;2;3;4;5;6;7;A\n') +
+    vcard('Extra detail', 'UID:example\nN:One;Two;;;;Second\nADR:1;2;3;4;5;6;7;B\n')
+  ).contacts
+  const groups = findDuplicateGroups([first, second])
+  check('extra N components prevent an identical bulk merge', groups[0]?.identical, false)
+  const merged = buildMerge([first, second], first.id, { n: second.id })
+  check('an explicit name choice keeps the chosen overflow components', merged?.nRawLine, 'N:One;Two;;;;Second')
+  check('merge preserves both addresses when only overflow components differ', merged?.adr.length, 2)
+  const shortened = serializeVCardFile([first]).replace(';;;;First', ';;;')
+  check('export check detects loss of an extra N component', checkExportedContacts([first], shortened).ok, false)
+
+  const overLimit = `BEGIN:VCARD\nVERSION:3.0\n${'NOTE:line\n'.repeat(10_000)}`
+  const recovered = parseVCardFile(overLimit + vcard('Second card'))
+  check('a nested begin still reports the card dropped at the property cap', recovered.warnings.some((warning) => warning.includes('properties was skipped')))
+}
+
+await import('./verify-vcard21.mjs')
+
+console.log('\n== publication blocker regressions ==')
+{
+  const [office, home, reserved] = parseVCardFile(
+    vcard('Contact', 'item1.TEL:5551234\nitem1.X-ABLabel:Office\nitem1.X-TEAM:A\nitem1.IMPP:im:office\n') +
+    vcard('Contact', 'item1.TEL:5551234\nITEM1.X-ABLabel:Home\nitem1.X-TEAM:B\nitem1.IMPP:im:home\nitem1.CATEGORIES:Household\n') +
+    vcard('Contact', 'item2.TEL:5554444\nitem2.X-TEAM:C\n')
+  ).contacts
+  const merged = buildMerge([office, home, reserved], office.id)
+  const written = serializeVCardFile([merged], '4.0')
+  const [reparsed] = parseVCardFile(written).contacts
+  const teamFor = (phone) => reparsed.custom.find((item) => item.key === 'X-TEAM' && item.group === phone.group)?.value
+  check('colliding groups keep each phone with its original label and custom data',
+    reparsed.tel.map((phone) => `${phone.value}:${phone.label ?? ''}:${teamFor(phone)}`).sort().join('|'),
+    '5551234:Home:B|5551234:Office:A|5554444::C')
+  check('grouped merge keeps the sources intact', home.tel[0]?.group, 'item1')
+  const homeGroup = reparsed.tel.find((phone) => phone.label === 'Home')?.group
+  check('an unmodeled property stays with its original group', written.includes(`${homeGroup}.IMPP:im:home\r\n`))
+  check('a linked category keeps its group', written.includes(`${homeGroup}.CATEGORIES:Household\r\n`))
+  check('the export check catches a moved group member',
+    checkExportedContacts([merged], written.replace(`${homeGroup}.X-TEAM:B`, 'item1.X-TEAM:B'), '4.0').ok, false)
+  check('the grouped merge round trip passes export verification', checkExportedContacts([merged], written, '4.0').ok)
+  const [samePhoneA, samePhoneB] = parseVCardFile(
+    vcard('Contact', 'item1.TEL:5551234\nitem1.X-TEAM:A\n') +
+    vcard('Contact', 'item1.TEL:5551234\nitem1.X-TEAM:B\n')
+  ).contacts
+  check('equal phone values in distinct groups both survive merge',
+    buildMerge([samePhoneA, samePhoneB], samePhoneA.id).tel.length, 2)
+  check('identical linked groups deduplicate without adding copies',
+    buildMerge([samePhoneA, { ...samePhoneA, id: 'group-copy' }], samePhoneA.id).tel.length, 1)
+  const [renamed] = parseVCardFile(vcard('Contact', 'alt.TEL:5551234\nalt.X-TEAM:A\n')).contacts
+  check('merging identical cards whose group names differ keeps only one copy',
+    buildMerge([samePhoneA, renamed], samePhoneA.id).tel.length, 1)
+
+  const [profile] = parseVCardFile('BEGIN:VCARD\nVERSION:4.0\n' +
+    'N;SORT-AS="Doe,Mary":Doe;Mary,Ann;;;\nADR:;;Main St,Suite 2;Town;;;\nNICKNAME:May,Mary\n' +
+    'FN;LANGUAGE=fr:Contact\nORG;X-UNIT=1:Acme\nTITLE;ALTID=1:Lead\nNOTE;LANGUAGE=fr:Bonjour\nEND:VCARD\n'
+  ).contacts
+  for (const version of ['3.0', '4.0']) {
+    const output = serializeVCardFile([profile], version)
+    check(`${version} preserves structured name, address and nickname lists`,
+      ['N;SORT-AS="Doe,Mary":Doe;Mary,Ann;;;', 'ADR:;;Main St,Suite 2;Town;;;', 'NICKNAME:May,Mary'].every((line) => output.includes(`\r\n${line}\r\n`)))
+    check(`${version} retains metadata on primary text properties`,
+      ['FN;LANGUAGE=fr:Contact', 'ORG;X-UNIT=1:Acme', 'TITLE;ALTID=1:Lead', 'NOTE;LANGUAGE=fr:Bonjour'].every((line) => output.includes(`\r\n${line}\r\n`)))
+    check(`${version} preserved properties pass the export check`, checkExportedContacts([profile], output, version).ok)
+    check(`${version} export check catches a list changed to one literal comma value`,
+      checkExportedContacts([profile], output.replace('Mary,Ann;;;', 'Mary\\,Ann;;;'), version).ok, false)
+    check(`${version} export check catches a removed language parameter`,
+      checkExportedContacts([profile], output.replace('NOTE;LANGUAGE=fr:', 'NOTE:'), version).ok, false)
+  }
+
+  const [firstNote, secondNote] = parseVCardFile(
+    vcard('Contact', 'NOTE;LANGUAGE=en:Hello\n') + vcard('Contact', 'NOTE;LANGUAGE=fr:Bonjour\n')
+  ).contacts
+  const bothNotes = serializeVCardFile([buildMerge([firstNote, secondNote], firstNote.id, { note: NOTE_KEEP_BOTH })], '4.0')
+  check('keeping both notes preserves both language associations',
+    bothNotes.includes('NOTE;LANGUAGE=en:Hello') && bothNotes.includes('NOTE;LANGUAGE=fr:Bonjour'))
+  const edited = createFileFromContacts('text-metadata.vcf', [profile])
+  const entry = edited.contacts[0]
+  updateContact(edited.id, entry.id, {
+    ...entry,
+    n: { ...entry.n, family: 'Updated' },
+    nickname: 'Updated nickname',
+    adr: [{ ...entry.adr[0], type: 'work', city: 'New Town' }],
+  })
+  batchSetField(edited.id, [entry.id], 'note', 'Au revoir')
+  const editedText = serializeVCardFile(get(files).find((file) => file.id === edited.id).contacts, '4.0')
+  check('editing a nickname list writes the new nickname', editedText.includes('NICKNAME:Updated nickname'))
+  check('editing a note keeps its language parameter', editedText.includes('NOTE;LANGUAGE=fr:Au revoir'))
+  check('editing the city and address type keeps the list-valued street', editedText.includes('ADR;TYPE=WORK:;;Main St,Suite 2;New Town;;;'))
+  check('editing the family name keeps the list-valued given names and sort parameter',
+    editedText.includes('N;SORT-AS="Doe,Mary":Updated;Mary,Ann;;;'))
+  check('the edited contact passes export verification',
+    checkExportedContacts(get(files).find((file) => file.id === edited.id).contacts, editedText, '4.0').ok)
+  closeFile(edited.id)
 }
 
 console.log(`\n${pass} passed, ${fail} failed`)

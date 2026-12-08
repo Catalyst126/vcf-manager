@@ -373,11 +373,15 @@ function runOne(input) {
 
     try {
       const check = checkExportedContacts(contacts, serialized, version)
-      if (!check.ok && !result.loss) {
+      const differences = check.differences.filter(({ kind }) => kind !== 'retained-source')
+      if (differences.length < check.count) result.retainedSource = true
+      if (differences.length && !result.loss) {
         result.loss = {
           version,
-          count: check.count,
-          differences: check.differences.slice(0, 3),
+          count: differences.length,
+          differences: differences.slice(0, 3).map(({ label, expected, actual }) => ({
+            label, expected: expected.slice(0, 200), actual: actual.slice(0, 200),
+          })),
         }
       }
     } catch (error) {
@@ -509,6 +513,7 @@ function report() {
   const pollutions = []
   const checkCrashes = []
   const slow = []
+  let retainedSources = 0
 
   for (let i = 0; i < TOTAL; i++) {
     const result = results[i]
@@ -519,6 +524,7 @@ function report() {
     if (result.hang) hangs.push({ index: i, name: result.name })
     if (result.crash) crashes.push({ index: i, name: result.name, detail: result.crash })
     if (result.loss) losses.push({ index: i, name: result.name, detail: result.loss })
+    if (result.retainedSource) retainedSources++
     if (result.injection) injections.push({ index: i, name: result.name, detail: result.injection })
     if (result.pollution) pollutions.push({ index: i, name: result.name, detail: result.pollution })
     if (result.checkCrash) checkCrashes.push({ index: i, name: result.name, detail: result.checkCrash })
@@ -543,6 +549,7 @@ function report() {
   section('crashes', crashes)
   section('hangs / over 2 s', hangs)
   section('slow (1–2 s)', slow)
+  console.log('source retained with export warnings: ' + retainedSources)
   section('data loss / changed export', losses, 40)
   section('output injection', injections)
   section('prototype pollution', pollutions)

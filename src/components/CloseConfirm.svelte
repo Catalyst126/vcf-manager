@@ -1,34 +1,55 @@
 <script>
-  import { files, pendingClose, cancelClose, confirmClose } from '../lib/file-state.js'
-  import { exportOpenFile, downloadExportPlan } from '../lib/export-file.js'
+  import { files, pendingClose, cancelClose, confirmClose, confirmExported, isExportUnverified } from '../lib/file-state.js'
+  import { downloadExportPlan } from '../lib/export-file.js'
+  import { runAnalysis } from '../lib/analysis.js'
   import ExportCheckModal from './ExportCheckModal.svelte'
   import { modal } from './modal.js'
 
   let pendingPlan = null
   let exportError = ''
-
-  function exportFirst() {
-    exportError = ''
-    const file = $files.find((f) => f.id === $pendingClose.fileId)
-    if (!file) return cancelClose()
+  let exporting = false
+  $: file = $files.find((entry) => entry.id === $pendingClose?.fileId)
+  $: awaitingConfirmation = isExportUnverified(file)
+  $: if (!$pendingClose) {
     pendingPlan = null
+    exportError = ''
+  }
+
+  async function exportFirst() {
+    if (exporting || !file) return
+    const request = $pendingClose
+    const snapshot = file
+    exportError = ''
+    exporting = true
     try {
-      const started = exportOpenFile(file, '3.0', {
-        onDifferences: (plan) => {
-          pendingPlan = plan
-        },
-      })
-      if (started) confirmClose()
-      else if (!pendingPlan) exportError = 'The export could not start. The file was not closed.'
+      const plan = await runAnalysis('buildFileExportPlan', [snapshot, '3.0'])
+      if ($pendingClose !== request) return
+      if (file?.revision !== snapshot.revision) {
+        exportError = 'The file changed. Export the current version before closing.'
+      } else if (plan && !plan.check.ok) pendingPlan = plan
+      else if (!downloadExportPlan(plan)) exportError = 'The export could not start.'
     } catch {
-      exportError = 'The export failed. The file was not closed.'
+      if ($pendingClose === request) exportError = 'The export could not start.'
+    } finally {
+      exporting = false
     }
   }
 
   function downloadAnyway() {
     const plan = pendingPlan
     pendingPlan = null
-    if (plan) downloadExportPlan(plan)
+    try {
+      if (!plan || plan.revision !== file?.revision || !downloadExportPlan(plan)) {
+        exportError = 'The export could not start. Try exporting the current version.'
+      }
+    } catch {
+      exportError = 'The export could not start.'
+    }
+  }
+
+  function confirmDownloadAndClose() {
+    if (!isExportUnverified(file)) return
+    confirmExported(file.id)
     confirmClose()
   }
 </script>
@@ -36,14 +57,24 @@
 {#if $pendingClose && !pendingPlan}
   <div class="backdrop" use:modal={cancelClose} on:click={(e) => e.target === e.currentTarget && cancelClose()} role="presentation">
     <div class="dialog" role="dialog" aria-label="Unsaved changes" aria-modal="true" tabindex="-1">
-      <p class="msg">File <em>{$pendingClose.fileName}</em> has unsaved changes.</p>
+      {#if awaitingConfirmation}
+        <p class="msg">Check that <em>{$pendingClose.fileName}</em> is in your downloads before closing.</p>
+      {:else}
+        <p class="msg">File <em>{$pendingClose.fileName}</em> has unsaved changes.</p>
+      {/if}
       {#if exportError}
         <p class="error" role="alert">{exportError}</p>
       {/if}
       <div class="actions">
         <button class="ghost" on:click={cancelClose}>Cancel</button>
         <button class="secondary" on:click={confirmClose}>Close without saving</button>
-        <button class="primary" on:click={exportFirst}>Export first</button>
+        {#if awaitingConfirmation}
+          <button class="primary" on:click={confirmDownloadAndClose}>Downloaded. Close</button>
+        {:else}
+          <button class="primary" disabled={exporting} on:click={exportFirst}>
+            {exporting ? 'Preparing export…' : 'Export first'}
+          </button>
+        {/if}
       </div>
     </div>
   </div>
@@ -61,7 +92,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -69,10 +100,9 @@
   }
 
   .dialog {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--gradient-warning-header) top / 100% 60px no-repeat var(--panel-raised);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
     padding: 16px 18px;
     max-width: 320px;
   }
@@ -93,7 +123,7 @@
 
   .error {
     margin: 0 0 14px;
-    color: var(--warn);
+    color: var(--danger-text);
     font-size: 12.5px;
     line-height: 1.45;
   }
@@ -118,21 +148,20 @@
 
   .ghost:hover {
     color: var(--text);
+    background: var(--panel-alt);
   }
 
   .secondary {
-    background: var(--panel-alt);
-    color: var(--text);
+    background: var(--danger-soft);
+    color: var(--danger-text);
   }
 
   .primary {
-    background: var(--accent);
-    color: #201405;
-    border-color: var(--accent);
+    border-color: var(--border-control);
     font-weight: 600;
   }
 
-  .primary:hover {
-    background: var(--accent-strong);
+  .secondary:hover {
+    border-color: var(--danger-text);
   }
 </style>

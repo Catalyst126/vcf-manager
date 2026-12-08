@@ -208,6 +208,7 @@ export function buildContactIndex(contacts) {
     byPhone: new Map(),
     byPhoneTail: new Map(),
     byName: new Map(),
+    nameOnly: new Map(),
     order: new Map(),
   }
 
@@ -217,14 +218,19 @@ export function buildContactIndex(contacts) {
     const uid = getUid(contact)
     if (uid) addTo(index.byUid, uid, contact)
 
-    for (const email of emailsOf(contact)) addTo(index.byEmail, email, contact)
+    const emails = emailsOf(contact)
+    const phones = phonesOf(contact)
+    for (const email of emails) addTo(index.byEmail, email, contact)
 
-    for (const phone of phonesOf(contact)) {
+    for (const phone of phones) {
       addTo(index.byPhone, phone, contact)
       if (phone.length >= 10) addTo(index.byPhoneTail, phone.slice(-10), contact)
     }
 
-    for (const name of nameVariants(contact)) addTo(index.byName, name, contact)
+    for (const name of nameVariants(contact)) {
+      addTo(index.byName, name, contact)
+      if (!emails.size && !phones.size) addTo(index.nameOnly, name, contact)
+    }
   })
 
   return index
@@ -242,38 +248,46 @@ const WEAK_MATCH_OFFSET = Object.keys(REASON_RANK).length
  * instead of all collapsing onto the same contact.
  */
 export function findMatch(contact, index, exclude = null) {
-  const candidates = new Set()
-
   const uid = getUid(contact)
   if (uid) {
-    for (const c of bucketCandidates(index.byUid, uid)) candidates.add(c)
+    const exact = index.byUid.get(uid)?.find((candidate) => !exclude?.has(candidate))
+    if (exact) return { contact: exact, reason: 'uid', strength: 'strong', detail: uid }
   }
 
-  for (const email of emailsOf(contact)) {
-    for (const c of bucketCandidates(index.byEmail, email)) candidates.add(c)
+  const emails = emailsOf(contact)
+  const phones = phonesOf(contact)
+  const buckets = []
+  const collect = (map, key) => {
+    const bucket = map.get(key)
+    if (bucket) buckets.push(bucket)
   }
 
-  for (const phone of phonesOf(contact)) {
-    for (const c of bucketCandidates(index.byPhone, phone)) candidates.add(c)
-    if (phone.length >= 10) {
-      for (const c of bucketCandidates(index.byPhoneTail, phone.slice(-10))) candidates.add(c)
-    }
+  for (const email of emails) collect(index.byEmail, email)
+  for (const phone of phones) {
+    if (phone.length >= MIN_PHONE_DIGITS) collect(index.byPhone, phone)
+    if (phone.length >= 10) collect(index.byPhoneTail, phone.slice(-10))
   }
 
-  for (const name of nameVariants(contact)) {
-    for (const c of bucketCandidates(index.byName, name)) candidates.add(c)
+  if (!emails.size && !phones.size) {
+    for (const name of nameVariants(contact)) collect(index.nameOnly, name)
   }
 
   let best = null
   let bestRank = Infinity
-  for (const candidate of candidates) {
-    if (exclude?.has(candidate)) continue
-    const result = matchContacts(contact, candidate)
-    if (!result) continue
-    const rank = REASON_RANK[result.reason] + (result.strength === 'weak' ? WEAK_MATCH_OFFSET : 0)
-    if (rank < bestRank || (rank === bestRank && index.order.get(candidate) < index.order.get(best.contact))) {
-      best = { contact: candidate, ...result }
-      bestRank = rank
+  const strongestRank = emails.size ? REASON_RANK.email : phones.size ? REASON_RANK['phone-name'] : REASON_RANK.name + WEAK_MATCH_OFFSET
+  const visited = new Set()
+  for (const bucket of buckets) {
+    for (const candidate of bucket) {
+      if (bestRank === strongestRank && index.order.get(candidate) >= index.order.get(best.contact)) break
+      if (exclude?.has(candidate) || visited.has(candidate)) continue
+      visited.add(candidate)
+      const result = matchContacts(contact, candidate)
+      if (!result) continue
+      const rank = REASON_RANK[result.reason] + (result.strength === 'weak' ? WEAK_MATCH_OFFSET : 0)
+      if (rank < bestRank || (rank === bestRank && index.order.get(candidate) < index.order.get(best.contact))) {
+        best = { contact: candidate, ...result }
+        bestRank = rank
+      }
     }
   }
   return best

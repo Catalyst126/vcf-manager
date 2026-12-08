@@ -1,6 +1,7 @@
 <script>
   import { activeFileId, files } from '../lib/file-state.js'
-  import { compareTwoFiles, diffContacts, MATCH_REASON_LABELS } from '../lib/compare.js'
+  import { MATCH_REASON_LABELS } from '../lib/compare.js'
+  import { runAnalysis } from '../lib/analysis.js'
   import ContactDiff from './ContactDiff.svelte'
 
   let aId = $activeFileId ?? $files[0]?.id ?? ''
@@ -28,8 +29,8 @@
    * them after the panel paints and cache by file revisions. */
   async function runCompare() {
     const key = compareKeyFor(fileA, fileB)
-    const token = ++compareToken
     if (!key) {
+      compareToken += 1
       comparison = null
       pairRows = []
       compareError = ''
@@ -38,36 +39,28 @@
       return
     }
     if (key === compareKey) return
+    const token = ++compareToken
+    compareKey = key
     comparing = true
     compareError = ''
     comparison = null
     pairRows = []
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    if (token !== compareToken) return
-    const scan = safeCompareTwoFiles(fileA, fileB)
-    if (token !== compareToken) return
-    if (scan.result) {
-      pairRows = scan.result.pairs.map((pair) => ({ ...pair, diffCount: countDiffs(pair.a, pair.b) }))
+    try {
+      const result = await runAnalysis('compareContacts', [fileA, fileB])
+      if (token !== compareToken) return
+      comparison = result
+      pairRows = result.pairs
+    } catch {
+      if (token === compareToken) compareError = 'Could not compare these files.'
+    } finally {
+      if (token === compareToken) comparing = false
     }
-    comparison = scan.result
-    compareError = scan.error
-    compareKey = key
-    comparing = false
   }
 
   $: {
     fileA
     fileB
     runCompare()
-  }
-
-  function safeCompareTwoFiles(a, b) {
-    if (!a || !b || a.id === b.id) return { result: null, error: '' }
-    try {
-      return { result: compareTwoFiles(a, b), error: '' }
-    } catch {
-      return { result: null, error: 'Could not compare these files.' }
-    }
   }
 
   $: q = filter.trim().toLowerCase()
@@ -78,10 +71,6 @@
   // a helper closing over `q` alone would leave these lists stale.
   $: shownOnlyA = (comparison?.onlyA ?? []).filter((contact) => hits(contact, q))
   $: shownOnlyB = (comparison?.onlyB ?? []).filter((contact) => hits(contact, q))
-
-  function countDiffs(a, b) {
-    return diffContacts(a, b).filter((row) => !row.same).length
-  }
 
   function hits(contact, query) {
     if (!query) return true
@@ -292,8 +281,8 @@
   }
 
   select {
-    background: var(--panel);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 6px 8px;
@@ -325,12 +314,12 @@
   }
 
   .error {
-    color: var(--warn);
+    color: var(--danger-text);
   }
 
   .filter {
-    background: var(--panel);
-    border: 1px solid var(--border);
+    background: var(--input);
+    border: 1px solid var(--border-control);
     color: var(--text);
     border-radius: var(--radius);
     padding: 6px 8px;
@@ -434,14 +423,14 @@
   }
 
   .pill.same {
-    color: var(--accent);
-    border-color: var(--accent);
-    background: var(--accent-soft);
+    color: var(--success);
+    border-color: var(--success);
+    background: var(--success-soft);
   }
 
   .pill.weak {
-    color: var(--warn);
-    border-color: var(--warn);
-    background: var(--warn-soft);
+    color: var(--warning);
+    border-color: var(--warning);
+    background: var(--warning-soft);
   }
 </style>

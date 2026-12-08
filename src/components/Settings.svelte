@@ -50,9 +50,8 @@
     right: 0;
     width: 260px;
     background: var(--panel-raised);
-    border: 1px solid var(--border);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 10px 30px rgba(0, 0, 0, 0.45);
     padding: 12px 14px 14px;
     z-index: 20;
   }
@@ -91,7 +90,6 @@
 
   .option input {
     margin-top: 3px;
-    accent-color: var(--accent);
     flex-shrink: 0;
   }
 

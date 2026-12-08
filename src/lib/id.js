@@ -1,7 +1,8 @@
 // id.js — short unique ids for contacts and their sub-fields (tel/email/etc).
-// Not cryptographic, just unique-enough within one browser session.
+// The window and each worker need distinct namespaces for their counters.
+const namespace = globalThis.crypto?.randomUUID?.() ?? Math.random().toString(36).slice(2)
 let counter = 1
 
 export function newId(prefix) {
-  return `${prefix}-${Date.now().toString(36)}-${(counter++).toString(36)}`
+  return `${prefix}-${namespace}-${(counter++).toString(36)}`
 }

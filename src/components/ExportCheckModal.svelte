@@ -46,7 +46,7 @@
 
     <div class="actions">
       <button class="ghost" on:click={onCancel}>Cancel</button>
-      <button class="primary" on:click={onDownload}>Download anyway</button>
+      <button class="primary warning-action" on:click={onDownload}>Download anyway</button>
     </div>
   </div>
 </div>
@@ -55,7 +55,7 @@
   .backdrop {
     position: fixed;
     inset: 0;
-    background: rgba(0, 0, 0, 0.45);
+    background: var(--scrim);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -63,10 +63,9 @@
   }
 
   .dialog {
-    background: var(--panel-raised);
-    border: 1px solid var(--border);
+    background: var(--gradient-warning-header) top / 100% 42px no-repeat var(--panel-raised);
+    border: 1px solid var(--border-control);
     border-radius: var(--radius);
-    box-shadow: 0 16px 40px rgba(0, 0, 0, 0.5);
     padding: 16px 18px;
     width: min(760px, 92vw);
     max-height: 82vh;
@@ -79,7 +78,7 @@
     margin: 0;
     font-size: 13.5px;
     font-weight: 600;
-    color: var(--warn);
+    color: var(--warning);
   }
 
   .hint {
@@ -155,12 +154,11 @@
 
   .ghost:hover {
     color: var(--text);
+    background: var(--panel-alt);
   }
 
   .primary {
-    background: var(--warn);
-    color: #201405;
-    border-color: var(--warn);
+    border-color: var(--border-control);
     font-weight: 600;
   }
 </style>

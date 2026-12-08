@@ -17,15 +17,17 @@ import {
   getUid,
   getUidLine,
   matchContacts,
+  MAX_BUCKET_CANDIDATES,
   nameVariants,
   normalizeEmail,
   normalizePhone,
   normalizeText,
   phonesOf,
 } from './contact-identity.js'
-import { getCategories, normalizeCategoryNames, setCategories } from './categories.js'
+import { getCategories, normalizeCategoryNames } from './categories.js'
 import { newId } from './id.js'
-import { getPropertyName } from './vcard-parser.js'
+import { getPropertyName, PRIMARY_TEXT_FIELDS, propertyGroup, splitRawProperty, stripPropertyGroup } from './vcard-parser.js'
+import { formatCategoriesLine, formatPrimaryTextLine } from './vcard-writer.js'
 
 export const NOTE_KEEP_BOTH = 'both'
 
@@ -90,11 +92,16 @@ function addressIsFilled(adr) {
 }
 
 function addressIdentityKey(adr) {
-  return JSON.stringify([...fieldTypeAndLabel(adr), ...addressParts(adr)])
+  return JSON.stringify([...fieldTypeAndLabel(adr), ...addressParts(adr), splitRawProperty(adr?.rawLine)?.value ?? ''])
 }
 
 function fieldTypeAndLabel(item) {
-  return [normalizeText(item?.type).toLowerCase(), String(item?.label ?? '').trim()]
+  return [
+    normalizeText(item?.type).toLowerCase(),
+    String(item?.label ?? '').trim(),
+    item?.preference ?? '',
+    asArray(item?.params).map(({ name, value }) => JSON.stringify([name, value])).sort(),
+  ]
 }
 
 /** Count the fields that carry contact data. Used only to pick a sensible
@@ -171,13 +178,50 @@ function urlIdentityKey(item) {
 }
 
 function customIdentityKey(item) {
-  return `${normalizeText(item?.key).toUpperCase()}|${normalizeText(item?.value)}`
+  return JSON.stringify([normalizeText(item?.key).toUpperCase(), normalizeText(item?.value), ...fieldTypeAndLabel(item)])
 }
 
 function customUnionKey(item) {
   const key = normalizeText(item?.key).toUpperCase()
   if (!key) return ''
-  return `${normalizeText(item?.group).toLowerCase()}|${key}|${normalizeText(item?.value)}`
+  return JSON.stringify([normalizeText(item?.group).toLowerCase(), customIdentityKey(item)])
+}
+
+const GROUPED_LIST_KEYS = {
+  tel: telIdentityKey,
+  email: emailIdentityKey,
+  adr: addressIdentityKey,
+  url: urlIdentityKey,
+  custom: customIdentityKey,
+}
+
+function groupMembers(contact) {
+  const groups = new Map()
+  function add(group, kind, value) {
+    if (!group) return
+    const key = group.toLowerCase()
+    if (!groups.has(key)) groups.set(key, [])
+    groups.get(key).push(JSON.stringify([kind, value]))
+  }
+  for (const [field, key] of Object.entries(GROUPED_LIST_KEYS)) {
+    for (const item of asArray(contact[field])) {
+      if (item?.group) add(item.group, field, key(item))
+    }
+  }
+  for (const [field, header] of Object.entries(contact.primaryHeaders ?? {})) {
+    add(propertyGroup(header), field, [stripPropertyGroup(header), contact[field], stripPropertyGroup(contact[`${field}RawLine`])])
+  }
+  for (const line of [...unknownLinesOf(contact), ...asArray(contact.extraModeledLines)]) {
+    add(propertyGroup(line), 'raw', stripPropertyGroup(line))
+  }
+  return groups
+}
+
+// A writer may rename a group. Its members still have to stay together.
+function groupKeys(contact) {
+  return [...groupMembers(contact).values()]
+    .filter((members) => members.length > 1)
+    .map((members) => JSON.stringify(members.sort())).sort()
 }
 
 function sortedListKeys(items, keyFn) {
@@ -220,6 +264,12 @@ export function isIdentical(a, b) {
     if (!sameText(a[field], b[field])) return false
   }
   if (!sameNameParts(a, b)) return false
+  if (stripPropertyGroup(a.nRawLine) !== stripPropertyGroup(b.nRawLine)) return false
+  if (stripPropertyGroup(a.orgRawLine) !== stripPropertyGroup(b.orgRawLine)) return false
+  if (stripPropertyGroup(a.nicknameRawLine) !== stripPropertyGroup(b.nicknameRawLine)) return false
+  if (PRIMARY_TEXT_FIELDS.some((field) =>
+    stripPropertyGroup(a.primaryHeaders?.[field]) !== stripPropertyGroup(b.primaryHeaders?.[field]))) return false
+  if (!sameStringArrays(groupKeys(a), groupKeys(b))) return false
 
   if (!sameStringArrays(sortedListKeys(a.tel, telIdentityKey), sortedListKeys(b.tel, telIdentityKey))) return false
   if (!sameStringArrays(sortedListKeys(a.email, emailIdentityKey), sortedListKeys(b.email, emailIdentityKey))) return false
@@ -227,6 +277,7 @@ export function isIdentical(a, b) {
   if (!sameStringArrays(sortedListKeys(a.adr, addressIdentityKey), sortedListKeys(b.adr, addressIdentityKey))) return false
 
   if (!sameStringArrays(sortedListKeys(a.custom, customIdentityKey), sortedListKeys(b.custom, customIdentityKey))) return false
+  if (!sameStringArrays(asArray(a.extraModeledLines), asArray(b.extraModeledLines))) return false
 
   const leftLines = unknownLinesOf(a)
   const rightLines = unknownLinesOf(b)
@@ -321,6 +372,9 @@ export function findDuplicateGroups(contacts, options = {}) {
   if (input.length < 2) return Object.assign([], { duplicateIds: [...duplicateIds] })
 
   const index = buildContactIndex(input)
+  const buckets = [index.byUid, index.byEmail, index.byPhone, index.byPhoneTail]
+  if (matchNameOnly) buckets.push(index.nameOnly)
+  const limited = buckets.some((map) => [...map.values()].some((contacts) => contacts.length > MAX_BUCKET_CANDIDATES))
   const unionFind = createUnionFind(input)
   const seenPairs = new Set()
   const edges = []
@@ -353,7 +407,7 @@ export function findDuplicateGroups(contacts, options = {}) {
     }
   }
 
-  if (edges.length === 0) return Object.assign([], { duplicateIds: [...duplicateIds] })
+  if (edges.length === 0) return Object.assign([], { duplicateIds: [...duplicateIds], limited })
 
   const contactsByRoot = new Map()
   for (const contact of input) {
@@ -399,34 +453,41 @@ export function findDuplicateGroups(contacts, options = {}) {
 
   groups.sort((a, b) => index.order.get(a.contacts[0]) - index.order.get(b.contacts[0]))
   groups.duplicateIds = [...duplicateIds]
+  groups.limited = limited
   return groups
 }
 
 function singleFieldValue(contact, field) {
   const c = safeContact(contact)
-  if (field === 'n') return namePartsOf(c)
   if (field === 'bday') return linesFor(c, 'BDAY')
   if (field === 'photo') return linesFor(c, 'PHOTO')
   if (field === 'uid') return getUid(c)
-  return String(c[field] ?? '')
+  const header = c.primaryHeaders?.[field] ?? ''
+  const rawLine = c[`${field}RawLine`] ?? ''
+  if (field === 'n') return { ...namePartsOf(c), header, rawLine }
+  return { text: String(c[field] ?? ''), header, rawLine }
 }
 
 function isEmptyFieldValue(field, value) {
-  if (field === 'n') return NAME_PARTS.every((part) => !normalizeText(value?.[part]))
   if (field === 'bday' || field === 'photo') return !Array.isArray(value) || value.length === 0
-  return !normalizeText(value)
+  if (field === 'uid') return !value
+  if (value.header || value.rawLine) return false
+  if (field === 'n') return NAME_PARTS.every((part) => !normalizeText(value[part]))
+  return !normalizeText(value.text)
 }
 
 function fieldValuesEqual(field, a, b) {
   if (field === 'uid') return a === b
-  if (field === 'n') return NAME_PARTS.every((part) => normalizeText(a?.[part]) === normalizeText(b?.[part]))
   if (field === 'bday' || field === 'photo') return JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
-  return normalizeText(a) === normalizeText(b)
+  if (a.header !== b.header || a.rawLine !== b.rawLine) return false
+  if (field === 'n') return NAME_PARTS.every((part) => normalizeText(a[part]) === normalizeText(b[part]))
+  return normalizeText(a.text) === normalizeText(b.text)
 }
 
 function displayFieldValue(field, value) {
+  if (value.rawLine) return value.rawLine
   if (field === 'n') {
-    return [
+    const parts = [
       ['Family', value?.family],
       ['Given', value?.given],
       ['Additional', value?.additional],
@@ -436,6 +497,7 @@ function displayFieldValue(field, value) {
       .filter(([, part]) => normalizeText(part))
       .map(([label, part]) => `${label}: ${normalizeText(part)}`)
       .join(' · ')
+    return value.header ? `${value.header} ${parts}` : parts
   }
   if (field === 'photo') {
     const lines = asArray(value)
@@ -444,7 +506,8 @@ function displayFieldValue(field, value) {
     return `Photo data (${length} characters)`
   }
   if (field === 'bday') return asArray(value).join(' · ')
-  return String(value ?? '')
+  if (field === 'uid') return value
+  return value.header ? `${value.header} ${value.text}` : value.text
 }
 
 /** One descriptor per single-value conflict. Empty values are not options;
@@ -486,7 +549,8 @@ export function findMergeConflicts(groupContacts, primaryId) {
       })),
       defaultContactId,
       allowKeepBoth: field === 'note',
-      requiresChoice: field === 'photo' || field === 'bday' || field === 'uid',
+      requiresChoice: field === 'photo' || field === 'bday' || field === 'uid' ||
+        ((field === 'n' || field === 'org') && distinct.some(({ value }) => value.rawLine)),
     })
   }
 
@@ -509,16 +573,6 @@ function chooseFieldValue(contacts, primary, field, choices) {
   const primaryValue = singleFieldValue(primary, field)
   const choice = readChoice(choices, field)
 
-  if (field === 'note' && choice === NOTE_KEEP_BOTH) {
-    const notes = []
-    for (const contact of contacts) {
-      const value = singleFieldValue(contact, 'note')
-      if (isEmptyFieldValue('note', value)) continue
-      if (!notes.some((note) => fieldValuesEqual('note', note, value))) notes.push(value)
-    }
-    if (notes.length >= 2) return notes.join('\n\n')
-  }
-
   const selected = chosenContact(contacts, choice)
   if (selected) {
     const value = singleFieldValue(selected, field)
@@ -533,10 +587,13 @@ function chooseFieldValue(contacts, primary, field, choices) {
   return primaryValue
 }
 
-function cloneFieldValue(field, value) {
-  if (field === 'n') return { ...namePartsOf({ n: value }) }
-  if (field === 'bday' || field === 'photo') return asArray(value).filter((line) => typeof line === 'string')
-  return String(value ?? '')
+function distinctNotes(contacts) {
+  const notes = []
+  for (const contact of contacts) {
+    const value = singleFieldValue(contact, 'note')
+    if (!isEmptyFieldValue('note', value) && !notes.some((note) => fieldValuesEqual('note', note, value))) notes.push(value)
+  }
+  return notes
 }
 
 function unionList(contacts, field, keyFn) {
@@ -546,8 +603,9 @@ function unionList(contacts, field, keyFn) {
   for (const contact of contacts) {
     for (const item of asArray(safeContact(contact)[field])) {
       if (!item || typeof item !== 'object') continue
-      const key = keyFn(item)
-      if (!key) continue
+      const valueKey = keyFn(item)
+      if (!valueKey) continue
+      const key = item.group ? JSON.stringify([item.group.toLowerCase(), valueKey]) : valueKey
       if (seen.has(key)) continue
       seen.add(key)
       const copy = { ...item }
@@ -562,8 +620,8 @@ function unionList(contacts, field, keyFn) {
 }
 
 function mergeUnknownLines(contacts, primary, choices) {
-  const birthdayLines = cloneFieldValue('bday', chooseFieldValue(contacts, primary, 'bday', choices))
-  const photoLines = cloneFieldValue('photo', chooseFieldValue(contacts, primary, 'photo', choices))
+  const birthdayLines = chooseFieldValue(contacts, primary, 'bday', choices)
+  const photoLines = chooseFieldValue(contacts, primary, 'photo', choices)
   const uidContact = chosenContact(contacts, readChoice(choices, 'uid'))
   const uidLine = getUidLine(uidContact) ?? getUidLine(primary) ?? contacts.map(getUidLine).find(Boolean)
 
@@ -575,7 +633,7 @@ function mergeUnknownLines(contacts, primary, choices) {
     if (typeof line !== 'string') return
     const property = getPropertyName(line)
     if (property === 'VERSION' || property === 'BEGIN' || property === 'END') return
-    if (property === 'CATEGORIES' || property === 'BDAY' || property === 'PHOTO') return
+    if ((property === 'CATEGORIES' && !propertyGroup(line)) || property === 'BDAY' || property === 'PHOTO') return
     if (property === 'UID' && line !== uidLine) return
     if ((property === 'UID' || property === 'PRODID' || property === 'REV') && propertiesPresent.has(property)) return
     if (seen.has(line)) return
@@ -601,7 +659,56 @@ function mergeUnknownLines(contacts, primary, choices) {
     out.push(line)
   }
 
+  const groupedNames = new Set(getCategories({ unknownLines: out }).map((name) => name.toLowerCase()))
+  const remaining = normalizeCategoryNames(contacts.flatMap(getCategories))
+    .filter((name) => !groupedNames.has(name.toLowerCase()))
+  if (remaining.length) out.push(formatCategoriesLine(remaining))
   return out
+}
+
+function separateSourceGroups(contacts, primary) {
+  const byContact = new Map(contacts.map((contact) => [contact, groupMembers(contact)]))
+  const reserved = new Set([...byContact.values()].flatMap((groups) => [...groups.keys()]))
+  const used = new Map(byContact.get(primary))
+  let sequence = 0
+  return contacts.map((contact) => {
+    if (contact === primary) return contact
+    const replacements = new Map()
+    for (const [key, members] of byContact.get(contact)) {
+      const previous = used.get(key)
+      if (previous && !sameStringArrays(previous.toSorted(), members.toSorted())) {
+        let group
+        do group = `item${++sequence}`
+        while (reserved.has(group))
+        replacements.set(key, group)
+      } else {
+        used.set(key, members)
+      }
+    }
+    if (!replacements.size) return contact
+
+    function rewriteLine(line) {
+      const group = propertyGroup(line)
+      const replacement = replacements.get(group.toLowerCase())
+      return replacement ? `${replacement}.${stripPropertyGroup(line)}` : line
+    }
+    const rebased = { ...contact }
+    for (const field of Object.keys(GROUPED_LIST_KEYS)) {
+      rebased[field] = asArray(contact[field]).map((item) => {
+        const group = replacements.get(item?.group?.toLowerCase())
+        return group ? { ...item, group } : item
+      })
+    }
+    for (const field of ['nRawLine', 'orgRawLine', 'nicknameRawLine']) {
+      if (contact[field]) rebased[field] = rewriteLine(contact[field])
+    }
+    rebased.primaryHeaders = Object.fromEntries(Object.entries(contact.primaryHeaders ?? {})
+      .map(([field, header]) => [field, rewriteLine(header)]))
+    for (const field of ['unknownLines', 'extraModeledLines']) {
+      rebased[field] = asArray(contact[field]).map(rewriteLine)
+    }
+    return rebased
+  })
 }
 
 /**
@@ -614,25 +721,50 @@ export function buildMerge(groupContacts, primaryId, choices = {}) {
   const input = asArray(groupContacts).filter((contact) => contact && typeof contact === 'object')
   const primary = input.find((contact) => contact.id === primaryId) ?? input[0]
   if (!primary) return null
-  const contacts = input.toSorted(compareContactIds)
+  const ordered = input.toSorted(compareContactIds)
 
-  const conflicts = findMergeConflicts(contacts, primary.id)
+  const conflicts = findMergeConflicts(ordered, primary.id)
   for (const conflict of conflicts) {
     if (!conflict.requiresChoice) continue
     const choice = readChoice(choices, conflict.field)
     if (!conflict.options.some((option) => option.contactId === choice)) return null
   }
 
+  const chosenIds = new Set(SINGLE_FIELDS.map(({ field }) => readChoice(choices, field)))
+  const distinct = ordered.filter((contact) =>
+    contact === primary || chosenIds.has(contact.id) || !isIdentical(primary, contact))
+  const contacts = separateSourceGroups(distinct, primary)
+  const fields = Object.fromEntries(PRIMARY_TEXT_FIELDS.map((field) =>
+    [field, chooseFieldValue(contacts, primary, field, choices)]))
+  const extraModeledLines = [...new Set([primary, ...contacts].flatMap((item) => asArray(item.extraModeledLines)))]
+  if (readChoice(choices, 'note') === NOTE_KEEP_BOTH) {
+    const notes = distinctNotes(contacts)
+    if (notes.length > 1 && notes.some(({ header }) => header)) {
+      for (const note of notes) {
+        if (!fieldValuesEqual('note', note, fields.note)) {
+          extraModeledLines.push(formatPrimaryTextLine('note', note.header, note.text))
+        }
+      }
+    } else if (notes.length > 1) {
+      fields.note = { text: notes.map(({ text }) => text).join('\n\n'), header: '' }
+    }
+  }
   const merged = {
     ...primary,
     id: primary.id,
     sourceVersion: primary.sourceVersion,
-    fn: cloneFieldValue('fn', chooseFieldValue(contacts, primary, 'fn', choices)),
-    n: cloneFieldValue('n', chooseFieldValue(contacts, primary, 'n', choices)),
-    org: cloneFieldValue('org', chooseFieldValue(contacts, primary, 'org', choices)),
-    title: cloneFieldValue('title', chooseFieldValue(contacts, primary, 'title', choices)),
-    nickname: cloneFieldValue('nickname', chooseFieldValue(contacts, primary, 'nickname', choices)),
-    note: cloneFieldValue('note', chooseFieldValue(contacts, primary, 'note', choices)),
+    fn: fields.fn.text,
+    n: namePartsOf({ n: fields.n }),
+    nRawLine: fields.n.rawLine,
+    org: fields.org.text,
+    orgRawLine: fields.org.rawLine,
+    title: fields.title.text,
+    nickname: fields.nickname.text,
+    nicknameRawLine: fields.nickname.rawLine,
+    note: fields.note.text,
+    primaryHeaders: Object.fromEntries(Object.entries(fields)
+      .filter(([, value]) => value.header).map(([field, value]) => [field, value.header])),
+    extraModeledLines,
     tel: unionList(contacts, 'tel', telIdentityKey),
     email: unionList(contacts, 'email', emailIdentityKey),
     url: unionList(contacts, 'url', urlIdentityKey),
@@ -642,20 +774,19 @@ export function buildMerge(groupContacts, primaryId, choices = {}) {
     raw: primary.raw,
     edited: true,
   }
-
   const dropped = []
   for (const conflict of conflicts) {
     if (conflict.field === 'note' && readChoice(choices, 'note') === NOTE_KEEP_BOTH) continue
-    const chosenValue = chooseFieldValue(contacts, primary, conflict.field, choices)
+    const chosenValue = chooseFieldValue(ordered, primary, conflict.field, choices)
     for (const option of conflict.options) {
       if (!fieldValuesEqual(conflict.field, option.value, chosenValue)) {
-        dropped.push({ field: conflict.field, label: conflict.label, contactId: option.contactId, value: option.value })
+        const value = option.value.text ?? option.value
+        dropped.push({ field: conflict.field, label: conflict.label, contactId: option.contactId, value })
       }
     }
   }
-  const result = setCategories(merged, normalizeCategoryNames(contacts.flatMap((contact) => getCategories(contact))))
-  Object.defineProperty(result, 'mergeDropped', { value: dropped, enumerable: false })
-  return result
+  Object.defineProperty(merged, 'mergeDropped', { value: dropped, enumerable: false })
+  return merged
 }
 
 /** Which identical groups the bulk button may act on, and how many contacts

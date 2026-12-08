@@ -1,8 +1,10 @@
 <script>
   import { files, activeFileId, layoutMode, loadFiles, requestCloseFile, setActiveFile, createNewFile, dirtyFiles, MAX_RECOMMENDED_FILES, undo, redo } from '../lib/file-state.js'
   import { historyInfo, historyShortcut } from '../lib/history.js'
+  import { runAnalysis } from '../lib/analysis.js'
   import Settings from './Settings.svelte'
   import CompareModal from './CompareModal.svelte'
+  import { hasOpenModal } from './modal.js'
 
   let fileInput
   let settingsBtn
@@ -11,19 +13,23 @@
   let historyMessage = ''
   let historyMessageTimer
   let loadError = ''
+  let loading = false
 
   $: if ($files.length < 2 && compareOpen) compareOpen = false
 
   async function onPick(e) {
     const input = e.target
+    if (loading || !input.files?.length) return
     loadError = ''
+    loading = true
     try {
-      if (input.files?.length) {
-        await loadFiles(input.files)
-      }
+      await loadFiles(input.files, (bytes) => runAnalysis('inspectVcardBytes', [bytes], [bytes]), (error) => {
+        loadError = [loadError, error].filter(Boolean).join(' ')
+      })
     } catch {
       loadError = 'Could not open the file. It may be unreadable or too large.'
     } finally {
+      loading = false
       input.value = ''
     }
   }
@@ -45,6 +51,7 @@
   }
 
   function onKeydown(event) {
+    if (hasOpenModal()) return
     const action = historyShortcut({
       key: event.key,
       ctrlKey: event.ctrlKey,
@@ -126,7 +133,9 @@
   {/if}
 
   <button class="new-btn" on:click={createNewFile}>New file</button>
-  <button class="open-btn" on:click={() => fileInput.click()}>Open .vcf file(s)</button>
+  <button class="open-btn primary" disabled={loading} on:click={() => fileInput.click()}>
+    {loading ? 'Opening files…' : 'Open .vcf file(s)'}
+  </button>
   <input
     bind:this={fileInput}
     type="file"
@@ -189,10 +198,12 @@
 <style>
   .toolbar {
     display: flex;
+    flex-wrap: wrap;
+    position: relative;
     align-items: center;
     gap: 12px;
     padding: 10px 16px;
-    background: var(--panel);
+    background: var(--gradient-toolbar);
     border-bottom: 1px solid var(--border);
     flex-shrink: 0;
   }
@@ -207,7 +218,7 @@
   }
 
   .mark {
-    color: var(--accent);
+    color: var(--accent-strong);
     font-size: 12px;
   }
 
@@ -215,7 +226,7 @@
     display: flex;
     gap: 6px;
     overflow-x: auto;
-    flex: 1;
+    flex: 1 1 100px;
     min-width: 0;
   }
 
@@ -235,7 +246,7 @@
   .chip.active {
     color: var(--text);
     border-color: var(--accent);
-    background: var(--accent-soft);
+    background: var(--gradient-chip);
   }
 
   .chip-main {
@@ -268,21 +279,21 @@
     width: 7px;
     height: 7px;
     border-radius: 50%;
-    background: var(--accent);
+    background: var(--warning);
     flex-shrink: 0;
   }
 
   .chip-close {
     background: none;
     border: none;
-    color: var(--text-faint);
+    color: var(--text-on-chip);
     padding: 0 2px;
     border-radius: 3px;
     line-height: 1;
   }
 
   .chip-close:hover {
-    color: var(--warn);
+    color: var(--danger-text-on-chip);
   }
 
   .layout-toggle {
@@ -312,12 +323,13 @@
 
   .layout-toggle button:hover:not(.active) {
     color: var(--text);
+    background: var(--row-selected-hover);
   }
 
   .many-files-hint {
     flex-shrink: 0;
     font-size: 11px;
-    color: var(--text-faint);
+    color: var(--text-muted);
     font-family: var(--font-mono);
   }
 
@@ -333,6 +345,7 @@
 
   .compare-btn:hover {
     border-color: var(--accent);
+    background: var(--row-selected-hover);
   }
 
   .new-btn {
@@ -347,25 +360,26 @@
 
   .new-btn:hover {
     border-color: var(--accent);
+    background: var(--row-selected-hover);
   }
 
   .open-btn {
     flex-shrink: 0;
-    background: var(--accent);
-    color: #201405;
     border: none;
     font-weight: 600;
     padding: 8px 14px;
     border-radius: var(--radius);
   }
 
-  .open-btn:hover {
-    background: var(--accent-strong);
-  }
-
   .settings-anchor {
     position: relative;
     flex-shrink: 0;
+  }
+
+  @media (max-width: 76rem) {
+    .settings-anchor {
+      position: static;
+    }
   }
 
   .history-buttons {
@@ -392,12 +406,12 @@
   .history-btn:hover:not(:disabled) {
     color: var(--text);
     border-color: var(--accent);
+    background: var(--row-selected-hover);
   }
 
   .history-btn:disabled {
-    color: var(--text-faint);
-    opacity: 0.5;
-    cursor: default;
+    color: var(--disabled-text);
+    background: var(--disabled-surface);
   }
 
   .history-message {
@@ -417,8 +431,8 @@
     flex-shrink: 0;
     max-width: 260px;
     font-size: 12px;
-    color: var(--warn);
-    background: var(--warn-soft);
+    color: var(--danger-text);
+    background: var(--danger-soft);
     border-radius: var(--radius);
     padding: 6px 10px;
   }
@@ -440,5 +454,32 @@
   .icon-btn.active {
     color: var(--text);
     border-color: var(--accent);
+    background: var(--row-selected-hover);
+  }
+
+  .chip:not(.active):hover {
+    background: var(--row-selected-hover);
+  }
+
+  .chip.active:hover {
+    border-color: var(--accent-strong);
+  }
+
+  .toolbar :focus-visible {
+    outline-color: var(--accent-strong);
+  }
+
+  .chips button:focus-visible,
+  .layout-toggle button:focus-visible,
+  .history-btn:focus-visible {
+    outline-offset: -2px;
+  }
+
+  .compare-btn:active,
+  .new-btn:active,
+  .icon-btn:active,
+  .layout-toggle button:active:not(.active),
+  .history-btn:active:not(:disabled) {
+    background: var(--input);
   }
 </style>
